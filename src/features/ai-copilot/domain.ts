@@ -1,0 +1,365 @@
+import type {
+  AiActionProposalRow,
+  CalendarEventRow,
+  CalendarEventType,
+  Json,
+} from "@/shared/db/types";
+import { formatDateTimeEs, getTodayIsoDate } from "@/shared/lib/format";
+
+export interface ConflictSummary {
+  id: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+}
+
+export interface CalendarEventProposalPayload {
+  kind: "create_calendar_event";
+  title: string;
+  description: string;
+  event_type: CalendarEventType;
+  start_at: string;
+  end_at: string;
+  reminder_24h_enabled: boolean;
+  context_pathname: string;
+  conflicts: ConflictSummary[];
+  created_event_id?: string;
+}
+
+export interface DailyScheduleProposalPayload {
+  kind: "add_daily_schedule_item";
+  title: string;
+  scheduled_date: string;
+  scheduled_time: string | null;
+  source: "ai";
+  context_pathname: string;
+  created_item_id?: string;
+}
+
+export type AiProposalPayload =
+  | CalendarEventProposalPayload
+  | DailyScheduleProposalPayload;
+
+export interface ParsedProposalIntent {
+  actionType: "create_calendar_event" | "add_daily_schedule_item";
+  title: string;
+  description: string;
+  eventType: CalendarEventType;
+  startAt: Date;
+  endAt: Date;
+  scheduledDate: string;
+  scheduledTime: string | null;
+}
+
+const ROUTE_CONTEXT_LABELS: Record<string, string> = {
+  "/": "Dashboard",
+  "/properties": "Mis propiedades",
+  "/contacts": "Contactos",
+  "/team": "Mi equipo",
+  "/pipeline": "Mi embudo",
+  "/chat": "Chat",
+  "/leases": "Alquileres",
+  "/maintenance": "Mantenimiento",
+  "/calendar": "Calendario",
+  "/ai": "Gest AI",
+};
+
+export function getRouteContextLabel(pathname: string): string {
+  const clean = pathname.split("?")[0] || "/";
+  if (ROUTE_CONTEXT_LABELS[clean]) {
+    return ROUTE_CONTEXT_LABELS[clean];
+  }
+  const matched = Object.entries(ROUTE_CONTEXT_LABELS).find(
+    ([route]) => route !== "/" && clean.startsWith(`${route}/`)
+  );
+  return matched ? matched[1] : "CRM GestAI";
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  domingo: 0,
+  lunes: 1,
+  martes: 2,
+  miercoles: 3,
+  miércoles: 3,
+  jueves: 4,
+  viernes: 5,
+  sabado: 6,
+  sábado: 6,
+};
+
+function resolveTargetDate(lowerPrompt: string, now: Date): Date {
+  const base = new Date(now);
+  base.setSeconds(0, 0);
+
+  if (lowerPrompt.includes("pasado mañana") || lowerPrompt.includes("pasado manana")) {
+    base.setDate(base.getDate() + 2);
+    return base;
+  }
+
+  if (lowerPrompt.includes("mañana") || lowerPrompt.includes("manana")) {
+    base.setDate(base.getDate() + 1);
+    return base;
+  }
+
+  if (lowerPrompt.includes("hoy")) {
+    return base;
+  }
+
+  for (const [dayName, targetDow] of Object.entries(WEEKDAY_MAP)) {
+    if (lowerPrompt.includes(dayName)) {
+      const currentDow = base.getDay();
+      let delta = (targetDow - currentDow + 7) % 7;
+      if (delta === 0) delta = 7;
+      base.setDate(base.getDate() + delta);
+      return base;
+    }
+  }
+
+  const explicitDate = lowerPrompt.match(/\b(\d{1,2})\/(\d{1,2})\b/);
+  if (explicitDate) {
+    const day = Number(explicitDate[1]);
+    const month = Number(explicitDate[2]) - 1;
+    if (day >= 1 && day <= 31 && month >= 0 && month <= 11) {
+      base.setMonth(month, day);
+      if (base.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
+        base.setFullYear(base.getFullYear() + 1);
+      }
+      return base;
+    }
+  }
+
+  // Por defecto: mañana para eventos de agenda
+  base.setDate(base.getDate() + 1);
+  return base;
+}
+
+function resolveTime(
+  lowerPrompt: string,
+  fallbackHour: number
+): { hour: number; minute: number; explicit: boolean } {
+  const hhmm = lowerPrompt.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (hhmm) {
+    return {
+      hour: Number(hhmm[1]),
+      minute: Number(hhmm[2]),
+      explicit: true,
+    };
+  }
+
+  const spoken = lowerPrompt.match(/\b(?:a las\s+|las\s+)?([01]?\d|2[0-3])\s*(?:hs|h|horas)\b/);
+  if (spoken) {
+    return {
+      hour: Number(spoken[1]),
+      minute: 0,
+      explicit: true,
+    };
+  }
+
+  const aLas = lowerPrompt.match(/\ba las\s+([01]?\d|2[0-3])\b/);
+  if (aLas) {
+    return {
+      hour: Number(aLas[1]),
+      minute: 0,
+      explicit: true,
+    };
+  }
+
+  return { hour: fallbackHour, minute: 0, explicit: false };
+}
+
+function resolveDurationMinutes(lowerPrompt: string): number {
+  const minMatch = lowerPrompt.match(/\b(\d{2,3})\s*(?:min|minutos)\b/);
+  if (minMatch) {
+    const mins = Number(minMatch[1]);
+    if (mins >= 15 && mins <= 240) return mins;
+  }
+
+  const hrMatch = lowerPrompt.match(/\b([1-4])\s*(?:h|hs|hora|horas)\b/);
+  if (hrMatch && !lowerPrompt.includes(`a las ${hrMatch[1]}`)) {
+    return Number(hrMatch[1]) * 60;
+  }
+
+  return 60;
+}
+
+function inferEventType(lowerPrompt: string): CalendarEventType {
+  if (
+    /visita|recorrida|mostrar|depto|departamento|casa|ph|propiedad|torre|lote/.test(
+      lowerPrompt
+    )
+  ) {
+    return "showing";
+  }
+  if (/vencimiento|firma|cierre|contrato|escritura|reserva|entrega/.test(lowerPrompt)) {
+    return "deadline";
+  }
+  if (/reunion|reunión|llamada|call|meet|propietario|inquilino|cliente/.test(lowerPrompt)) {
+    return "meeting";
+  }
+  return "other";
+}
+
+function cleanPromptTitle(prompt: string): string {
+  const trimmed = prompt
+    .replace(
+      /^(?:por favor\s+)?(?:agendar|agenda|programar|programa|crear evento|sumar al cronograma|agregar al cronograma|anotar en cronograma)\s+/i,
+      ""
+    )
+    .trim();
+
+  const normalized = trimmed || prompt.trim();
+  const capitalized = normalized.charAt(0).toUpperCase() + normalized.slice(1);
+  return capitalized.length > 96 ? `${capitalized.slice(0, 93)}...` : capitalized;
+}
+
+export function parseSchedulingPrompt(
+  prompt: string,
+  pathname: string,
+  now: Date = new Date()
+): ParsedProposalIntent {
+  const lower = prompt.toLowerCase();
+  const isDailyScheduleIntent =
+    /cronograma|lista de hoy|tarea ia|sumar hoy|agregar hoy/.test(lower);
+
+  const eventType = inferEventType(lower);
+  const title = cleanPromptTitle(prompt);
+
+  if (isDailyScheduleIntent) {
+    const time = resolveTime(lower, Math.min(Math.max(now.getHours() + 1, 9), 19));
+    const scheduledTime = `${String(time.hour).padStart(2, "0")}:${String(
+      time.minute
+    ).padStart(2, "0")}:00`;
+
+    return {
+      actionType: "add_daily_schedule_item",
+      title,
+      description: `Sugerido por Gest AI desde ${getRouteContextLabel(pathname)} (${pathname}).`,
+      eventType,
+      startAt: now,
+      endAt: new Date(now.getTime() + 30 * 60 * 1000),
+      scheduledDate: getTodayIsoDate(now),
+      scheduledTime,
+    };
+  }
+
+  const targetDate = resolveTargetDate(lower, now);
+  const time = resolveTime(lower, 11);
+  const durationMinutes = resolveDurationMinutes(lower);
+
+  const startAt = new Date(targetDate);
+  startAt.setHours(time.hour, time.minute, 0, 0);
+  const endAt = new Date(startAt.getTime() + durationMinutes * 60 * 1000);
+
+  return {
+    actionType: "create_calendar_event",
+    title,
+    description: `Solicitud iniciada desde ${getRouteContextLabel(pathname)} (${pathname}): "${prompt.trim()}"`,
+    eventType,
+    startAt,
+    endAt,
+    scheduledDate: getTodayIsoDate(startAt),
+    scheduledTime: `${String(time.hour).padStart(2, "0")}:${String(
+      time.minute
+    ).padStart(2, "0")}:00`,
+  };
+}
+
+export function buildCalendarProposalReasoning(params: {
+  startAtIso: string;
+  endAtIso: string;
+  conflicts: ConflictSummary[];
+  pathname: string;
+}): string {
+  const routeLabel = getRouteContextLabel(params.pathname);
+  const slotLabel = formatDateTimeEs(params.startAtIso);
+
+  if (params.conflicts.length === 0) {
+    return `Verifiqué el calendario real desde ${routeLabel}: la franja del ${slotLabel} está disponible sin superposiciones. Al aprobar se creará el evento con recordatorio automático de 24h activado.`;
+  }
+
+  const conflictTitles = params.conflicts
+    .map((c) => `"${c.title}" (${formatDateTimeEs(c.start_at)})`)
+    .join(", ");
+
+  return `Detecté ${params.conflicts.length} choque(s) real(es) en tu calendario para el ${slotLabel}: ${conflictTitles}. Puedes rechazar esta propuesta y pedir otro horario, o aprobar igualmente si deseas superponerlo.`;
+}
+
+export function extractProposalPayload(
+  proposal: AiActionProposalRow
+): AiProposalPayload | null {
+  if (!proposal.payload || typeof proposal.payload !== "object" || Array.isArray(proposal.payload)) {
+    return null;
+  }
+
+  const raw = proposal.payload as Record<string, Json | undefined>;
+
+  if (proposal.action_type === "create_calendar_event") {
+    const startAt = typeof raw.start_at === "string" ? raw.start_at : null;
+    const endAt = typeof raw.end_at === "string" ? raw.end_at : null;
+    if (!startAt || !endAt) return null;
+
+    const rawConflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
+    const conflicts: ConflictSummary[] = rawConflicts
+      .filter(
+        (item): item is Record<string, Json> =>
+          Boolean(item) && typeof item === "object" && !Array.isArray(item)
+      )
+      .map((item) => ({
+        id: String(item.id ?? ""),
+        title: String(item.title ?? "Evento"),
+        start_at: String(item.start_at ?? ""),
+        end_at: String(item.end_at ?? ""),
+      }));
+
+    return {
+      kind: "create_calendar_event",
+      title: typeof raw.title === "string" ? raw.title : proposal.title,
+      description: typeof raw.description === "string" ? raw.description : "",
+      event_type: (typeof raw.event_type === "string"
+        ? raw.event_type
+        : "showing") as CalendarEventType,
+      start_at: startAt,
+      end_at: endAt,
+      reminder_24h_enabled:
+        typeof raw.reminder_24h_enabled === "boolean"
+          ? raw.reminder_24h_enabled
+          : true,
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
+      conflicts,
+      created_event_id:
+        typeof raw.created_event_id === "string" ? raw.created_event_id : undefined,
+    };
+  }
+
+  if (proposal.action_type === "add_daily_schedule_item") {
+    return {
+      kind: "add_daily_schedule_item",
+      title: typeof raw.title === "string" ? raw.title : proposal.title,
+      scheduled_date:
+        typeof raw.scheduled_date === "string"
+          ? raw.scheduled_date
+          : getTodayIsoDate(),
+      scheduled_time:
+        typeof raw.scheduled_time === "string" ? raw.scheduled_time : null,
+      source: "ai",
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
+      created_item_id:
+        typeof raw.created_item_id === "string" ? raw.created_item_id : undefined,
+    };
+  }
+
+  return null;
+}
+
+export function mapCalendarRowsToConflicts(
+  rows: Pick<CalendarEventRow, "id" | "title" | "start_at" | "end_at">[]
+): ConflictSummary[] {
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    start_at: row.start_at,
+    end_at: row.end_at,
+  }));
+}

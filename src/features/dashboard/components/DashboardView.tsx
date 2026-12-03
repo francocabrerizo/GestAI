@@ -1,0 +1,71 @@
+import { getAuthContext } from "@/shared/auth/session";
+import { formatSpanishLongDate, getTodayIsoDate } from "@/shared/lib/format";
+import {
+  getDashboardMetrics,
+  listPendingTasks,
+  listTodayDailyScheduleItems,
+} from "../repository";
+import { DailySchedulePanel } from "./DailySchedulePanel";
+import { KpiCardsRow } from "./KpiCardsRow";
+import { PendingTasksPanel } from "./PendingTasksPanel";
+
+export async function DashboardView() {
+  const auth = await getAuthContext();
+  const now = new Date();
+  const todayIso = getTodayIsoDate(now);
+  const todayLabel = formatSpanishLongDate(now);
+
+  const [metrics, pendingTasks, dailyScheduleItems] = await Promise.all([
+    getDashboardMetrics(
+      auth.organization.id,
+      auth.organization.defaultCurrency
+    ),
+    listPendingTasks(auth.organization.id),
+    listTodayDailyScheduleItems(auth.organization.id, todayIso),
+  ]);
+
+  return (
+    <div className="space-y-6">
+      {/* Greeting Header */}
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            {todayLabel}
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
+            Hola, {auth.user.fullName}
+          </h1>
+          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+            Resumen operativo de{" "}
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              {auth.organization.name}
+            </span>
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+            Conectado a PostgreSQL
+          </span>
+        </div>
+      </header>
+
+      {/* 3 KPI Cards */}
+      <KpiCardsRow metrics={metrics} />
+
+      {/* Main Split: Pending Tasks (left) + Daily Schedule (right) */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <PendingTasksPanel initialTasks={pendingTasks} />
+        </div>
+        <div className="lg:col-span-5">
+          <DailySchedulePanel
+            initialItems={dailyScheduleItems}
+            todayLabel={todayLabel}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
