@@ -1,15 +1,22 @@
 import { Suspense } from "react";
-import { FutureModuleView } from "@/components/layout/FutureModuleView";
 import { PageLoadingSkeleton } from "@/components/layout/PageLoadingSkeleton";
-import { PERMISSIONS } from "@/shared/auth/permissions";
+import { ChatWorkspace } from "@/features/chat/components/ChatWorkspace";
 
-export default function ChatPage() {
+interface ChatPageProps {
+  searchParams: Promise<{
+    conversationId?: string;
+    contactId?: string;
+  }>;
+}
+
+export default async function ChatPage({ searchParams }: ChatPageProps) {
+  const params = await searchParams;
+
   return (
     <Suspense fallback={<PageLoadingSkeleton />}>
-      <FutureModuleView
-        title="Chat"
-        description="Bandeja centralizada de conversaciones con clientes y seguimiento operativo."
-        permission={PERMISSIONS.CHAT_WRITE}
+      <ChatWorkspace
+        initialConversationId={params.conversationId}
+        initialContactId={params.contactId}
       />
     </Suspense>
   );

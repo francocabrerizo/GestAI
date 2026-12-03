@@ -16,6 +16,8 @@ import {
   completeTaskSchema,
   createDailyScheduleItemSchema,
   createTaskSchema,
+  type CreateDailyScheduleItemInput,
+  type CreateTaskInput,
 } from "./schema";
 
 export interface DashboardMutationResult<T = void> {
@@ -24,11 +26,9 @@ export interface DashboardMutationResult<T = void> {
   error?: string;
 }
 
-export async function createTaskAction(input: {
-  title: string;
-  description?: string;
-  priority: "urgent" | "high" | "medium" | "low";
-}): Promise<DashboardMutationResult<TaskRow>> {
+export async function createTaskAction(
+  input: CreateTaskInput
+): Promise<DashboardMutationResult<TaskRow>> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.DASHBOARD_READ);
 
@@ -47,6 +47,10 @@ export async function createTaskAction(input: {
       title: parsed.data.title,
       description: parsed.data.description,
       priority: parsed.data.priority,
+      assignedTo: parsed.data.assignedTo,
+      propertyId: parsed.data.propertyId,
+      contactId: parsed.data.contactId,
+      dealId: parsed.data.dealId,
     });
 
     revalidatePath("/");
@@ -91,10 +95,9 @@ export async function completeTaskAction(
   }
 }
 
-export async function createDailyScheduleItemAction(input: {
-  title: string;
-  scheduledTime?: string;
-}): Promise<DashboardMutationResult<DailyScheduleItemRow>> {
+export async function createDailyScheduleItemAction(
+  input: CreateDailyScheduleItemInput
+): Promise<DashboardMutationResult<DailyScheduleItemRow>> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.DASHBOARD_READ);
 
@@ -119,6 +122,8 @@ export async function createDailyScheduleItemAction(input: {
       title: parsed.data.title,
       scheduledDate: getTodayIsoDate(),
       scheduledTime: formattedTime,
+      relatedEntityType: parsed.data.relatedEntityType,
+      relatedEntityId: parsed.data.relatedEntityId,
     });
 
     revalidatePath("/");

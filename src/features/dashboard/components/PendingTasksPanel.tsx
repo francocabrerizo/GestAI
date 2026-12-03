@@ -1,13 +1,18 @@
 "use client";
 
-import { useOptimistic, useState, useTransition } from "react";
+import { useMemo, useOptimistic, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  Building2,
   Check,
   CheckSquare,
+  Kanban,
+  Link2,
   Loader2,
   Plus,
+  User,
 } from "lucide-react";
 import {
   normalizeTaskPriority,
@@ -17,16 +22,21 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { completeTaskAction, createTaskAction } from "../actions";
 import { sortTasksByPriority, TASK_PRIORITY_META } from "../domain";
+import type { DashboardReferenceCatalog } from "../repository";
 
 interface PendingTasksPanelProps {
   initialTasks: TaskRow[];
+  catalog: DashboardReferenceCatalog;
 }
 
 type TaskOptimisticAction =
   | { type: "add"; task: TaskRow }
   | { type: "remove"; taskId: string };
 
-export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
+export function PendingTasksPanel({
+  initialTasks,
+  catalog,
+}: PendingTasksPanelProps) {
   const router = useRouter();
   const [tasks, applyTasksUpdate] = useOptimistic(
     sortTasksByPriority(initialTasks),
@@ -42,13 +52,26 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
-  const [showDescription, setShowDescription] = useState(false);
+  const [assignedTo, setAssignedTo] = useState("");
+  const [propertyId, setPropertyId] = useState("");
+  const [contactId, setContactId] = useState("");
+  const [dealId, setDealId] = useState("");
+  const [showExtras, setShowExtras] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isCreating, startCreateTransition] = useTransition();
   const [, startCompleteTransition] = useTransition();
   const [completingIds, setCompletingIds] = useState<Record<string, boolean>>(
     {}
   );
+
+  const labelMaps = useMemo(() => {
+    return {
+      properties: new Map(catalog.properties.map((p) => [p.id, p.label])),
+      contacts: new Map(catalog.contacts.map((c) => [c.id, c.label])),
+      deals: new Map(catalog.deals.map((d) => [d.id, d.label])),
+      members: new Map(catalog.members.map((m) => [m.id, m.label])),
+    };
+  }, [catalog]);
 
   function handleCreate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,6 +85,10 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
         title: cleanTitle,
         description: description.trim() || undefined,
         priority,
+        assignedTo: assignedTo || undefined,
+        propertyId: propertyId || undefined,
+        contactId: contactId || undefined,
+        dealId: dealId || undefined,
       });
 
       if (!result.ok || !result.data) {
@@ -73,7 +100,11 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
       setTitle("");
       setDescription("");
       setPriority("medium");
-      setShowDescription(false);
+      setAssignedTo("");
+      setPropertyId("");
+      setContactId("");
+      setDealId("");
+      setShowExtras(false);
       router.refresh();
     });
   }
@@ -167,22 +198,84 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
         <div className="flex items-center justify-between">
           <button
             type="button"
-            onClick={() => setShowDescription((prev) => !prev)}
-            className="text-[11px] font-medium text-zinc-500 transition-colors hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+            onClick={() => setShowExtras((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 transition-colors hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
           >
-            {showDescription ? "Ocultar nota" : "+ Añadir nota opcional"}
+            <Link2 className="h-3 w-3" />
+            {showExtras
+              ? "Ocultar nota y vínculos"
+              : "+ Nota o vincular propiedad / contacto / embudo"}
           </button>
         </div>
 
-        {showDescription ? (
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            disabled={isCreating}
-            placeholder="Contexto breve, propiedad o contacto relacionado..."
-            className="h-9 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-200 dark:placeholder:text-zinc-500"
-          />
+        {showExtras ? (
+          <div className="space-y-2 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8]/70 p-3 dark:border-white/[0.06] dark:bg-[#090A0A]/60">
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              disabled={isCreating}
+              placeholder="Nota o contexto breve..."
+              className="h-9 w-full rounded-xl border border-zinc-200/80 bg-white px-3 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+            />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <select
+                aria-label="Vincular propiedad"
+                value={propertyId}
+                onChange={(e) => setPropertyId(e.target.value)}
+                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+              >
+                <option value="">Propiedad (opcional)</option>
+                {catalog.properties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Vincular contacto"
+                value={contactId}
+                onChange={(e) => setContactId(e.target.value)}
+                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+              >
+                <option value="">Contacto (opcional)</option>
+                {catalog.contacts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Vincular oportunidad"
+                value={dealId}
+                onChange={(e) => setDealId(e.target.value)}
+                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+              >
+                <option value="">Oportunidad (opcional)</option>
+                {catalog.deals.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Responsable de tarea"
+                value={assignedTo}
+                onChange={(e) => setAssignedTo(e.target.value)}
+                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+              >
+                <option value="">Asignarme a mí</option>
+                {catalog.members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         ) : null}
 
         {error ? (
@@ -207,8 +300,21 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
         ) : (
           <ul className="space-y-2">
             {tasks.map((task) => {
-              const meta = TASK_PRIORITY_META[normalizeTaskPriority(task.priority)];
+              const meta =
+                TASK_PRIORITY_META[normalizeTaskPriority(task.priority)];
               const isBusy = Boolean(completingIds[task.id]);
+              const propLabel = task.property_id
+                ? labelMaps.properties.get(task.property_id)
+                : null;
+              const contactLabel = task.contact_id
+                ? labelMaps.contacts.get(task.contact_id)
+                : null;
+              const dealLabel = task.deal_id
+                ? labelMaps.deals.get(task.deal_id)
+                : null;
+              const memberLabel = task.assigned_to
+                ? labelMaps.members.get(task.assigned_to)
+                : null;
 
               return (
                 <li
@@ -237,7 +343,10 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
                         )}
                       >
                         <span
-                          className={cn("h-1.5 w-1.5 rounded-full", meta.dotClass)}
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            meta.dotClass
+                          )}
                         />
                         {meta.label}
                       </span>
@@ -247,6 +356,49 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
                       <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                         {task.description}
                       </p>
+                    ) : null}
+
+                    {propLabel || contactLabel || dealLabel || memberLabel ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {propLabel ? (
+                          <Link
+                            href="/properties"
+                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                          >
+                            <Building2 className="h-2.5 w-2.5 text-emerald-500" />
+                            <span className="max-w-[140px] truncate">
+                              {propLabel}
+                            </span>
+                          </Link>
+                        ) : null}
+                        {contactLabel ? (
+                          <Link
+                            href="/contacts"
+                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                          >
+                            <User className="h-2.5 w-2.5 text-zinc-400" />
+                            <span className="max-w-[120px] truncate">
+                              {contactLabel}
+                            </span>
+                          </Link>
+                        ) : null}
+                        {dealLabel ? (
+                          <Link
+                            href="/pipeline"
+                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                          >
+                            <Kanban className="h-2.5 w-2.5 text-emerald-500" />
+                            <span className="max-w-[140px] truncate">
+                              {dealLabel}
+                            </span>
+                          </Link>
+                        ) : null}
+                        {memberLabel ? (
+                          <span className="text-[10px] text-zinc-400">
+                            · {memberLabel}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 </li>

@@ -4,9 +4,22 @@ import type { Database } from "@/shared/db/types";
 
 const PUBLIC_AUTH_ROUTES = ["/login", "/register"];
 const PASSWORD_CHANGE_ROUTE = "/change-password";
+const MACHINE_OR_PWA_PREFIXES = [
+  "/api/health",
+  "/api/webhooks/",
+  "/api/cron/",
+  "/manifest.webmanifest",
+  "/sw.js",
+];
 
 function matchesRoute(pathname: string, route: string): boolean {
   return pathname === route || pathname.startsWith(`${route}/`);
+}
+
+function isMachineOrPwaRoute(pathname: string): boolean {
+  return MACHINE_OR_PWA_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(prefix)
+  );
 }
 
 function isPublicAuthRoute(pathname: string): boolean {
@@ -25,6 +38,10 @@ function isPasswordChangeRoute(pathname: string): boolean {
 export async function handleAuthSessionProxy(
   request: NextRequest
 ): Promise<NextResponse> {
+  if (isMachineOrPwaRoute(request.nextUrl.pathname)) {
+    return NextResponse.next({ request });
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 

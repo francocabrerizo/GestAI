@@ -1,0 +1,443 @@
+import { recordAuditLog } from "@/shared/audit";
+import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import type {
+  CalendarEventRow,
+  CalendarEventStatus,
+  CalendarEventType,
+} from "@/shared/db/types";
+import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  normalizeCalendarEventStatus,
+  normalizeCalendarEventType,
+  type CalendarEventViewItem,
+  type CalendarWorkspaceData,
+} from "./domain";
+
+export async function getCalendarWorkspaceData(params: {
+  organizationId: string;
+  organizationName: string;
+  currentUserId: string;
+  canWrite: boolean;
+}): Promise<CalendarWorkspaceData> {
+  const supabase = await createServerSupabaseClient();
+
+  const [eventsRes, propertiesRes, contactsRes, dealsRes, membersRes] =
+    await Promise.all([
+      supabase
+        .from("calendar_events")
+        .select("*")
+        .eq("organization_id", params.organizationId)
+        .order("start_at", { ascending: true })
+        .limit(500),
+      supabase
+        .from("properties")
+        .select("id, title, code, assigned_agent_id")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("contacts")
+        .select("id, full_name, phone, email")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null)
+        .order("full_name", { ascending: true }),
+      supabase
+        .from("deals")
+        .select("id, title, stage, contact_id, property_id, assigned_to")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("organization_members")
+        .select("user_id, is_active, users(id, full_name, email)")
+        .eq("organization_id", params.organizationId)
+        .eq("is_active", true),
+    ]);
+
+  if (eventsRes.error) {
+    throw new Error(
+      `Error al consultar eventos de calendario: ${eventsRes.error.message}`
+    );
+  }
+
+  const propertyMap = new Map<string, { title: string; code: string | null }>();
+  for (const p of propertiesRes.data ?? []) {
+    propertyMap.set(p.id, { title: p.title, code: p.code });
+  }
+
+  const contactMap = new Map<
+    string,
+    { fullName: string; phone: string | null; email: string | null }
+  >();
+  for (const c of contactsRes.data ?? []) {
+    contactMap.set(c.id, {
+      fullName: c.full_name,
+      phone: c.phone,
+      email: c.email,
+    });
+  }
+
+  const dealMap = new Map<string, { title: string }>();
+  for (const d of dealsRes.data ?? []) {
+    dealMap.set(d.id, { title: d.title });
+  }
+
+  const agentMap = new Map<string, { fullName: string; email: string }>();
+  for (const m of membersRes.data ?? []) {
+    const u = Array.isArray(m.users) ? m.users[0] : m.users;
+    if (u) {
+      agentMap.set(u.id, { fullName: u.full_name, email: u.email });
+    }
+  }
+
+  const events: CalendarEventViewItem[] = (eventsRes.data ?? []).map((row) => {
+    const prop = row.property_id ? propertyMap.get(row.property_id) : undefined;
+    const contact = row.contact_id ? contactMap.get(row.contact_id) : undefined;
+    const deal = row.deal_id ? dealMap.get(row.deal_id) : undefined;
+    const agent = row.assigned_to ? agentMap.get(row.assigned_to) : undefined;
+
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      eventType: normalizeCalendarEventType(row.event_type),
+      status: normalizeCalendarEventStatus(row.status),
+      startAt: row.start_at,
+      endAt: row.end_at,
+      reminder24hEnabled: row.reminder_24h_enabled,
+      reminder24hSentAt: row.reminder_24h_sent_at,
+      leadConfirmedAt: row.lead_confirmed_at,
+      assignedTo: row.assigned_to,
+      assignedAgentName: agent?.fullName ?? null,
+      propertyId: row.property_id,
+      propertyTitle: prop
+        ? prop.code
+          ? `[${prop.code}] ${prop.title}`
+          : prop.title
+        : null,
+      contactId: row.contact_id,
+      contactName: contact?.fullName ?? null,
+      contactPhone: contact?.phone ?? null,
+      dealId: row.deal_id,
+      dealTitle: deal?.title ?? null,
+    };
+  });
+
+  return {
+    events,
+    properties: (propertiesRes.data ?? []).map((p) => ({
+      id: p.id,
+      label: p.code ? `[${p.code}] ${p.title}` : p.title,
+      assignedTo: p.assigned_agent_id,
+    })),
+    contacts: (contactsRes.data ?? []).map((c) => ({
+      id: c.id,
+      label: c.full_name,
+      secondary: c.phone ?? c.email,
+    })),
+    deals: (dealsRes.data ?? []).map((d) => ({
+      id: d.id,
+      label: d.title,
+      contactId: d.contact_id,
+      propertyId: d.property_id,
+      assignedTo: d.assigned_to,
+    })),
+    agents: Array.from(agentMap.entries()).map(([id, a]) => ({
+      id,
+      label: a.fullName,
+      secondary: a.email,
+    })),
+    currentUserId: params.currentUserId,
+    organizationName: params.organizationName,
+    canWrite: params.canWrite,
+  };
+}
+
+export interface CalendarConflictSummary {
+  id: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+}
+
+export async function findCalendarConflicts(params: {
+  organizationId: string;
+  startAtIso: string;
+  endAtIso: string;
+  assignedTo?: string | null;
+  excludeEventId?: string;
+}): Promise<CalendarConflictSummary[]> {
+  const supabase = await createServerSupabaseClient();
+
+  let query = supabase
+    .from("calendar_events")
+    .select("id, title, start_at, end_at")
+    .eq("organization_id", params.organizationId)
+    .in("status", ["scheduled", "confirmed"])
+    .lt("start_at", params.endAtIso)
+    .gt("end_at", params.startAtIso);
+
+  if (params.assignedTo) {
+    query = query.eq("assigned_to", params.assignedTo);
+  }
+  if (params.excludeEventId) {
+    query = query.neq("id", params.excludeEventId);
+  }
+
+  const { data } = await query.limit(5);
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    title: row.title,
+    startAt: row.start_at,
+    endAt: row.end_at,
+  }));
+}
+
+export async function createCalendarEventRecord(params: {
+  organizationId: string;
+  actorUserId: string;
+  title: string;
+  description?: string;
+  eventType: CalendarEventType;
+  date: string;
+  startTime: string;
+  endTime: string;
+  assignedTo?: string;
+  propertyId?: string;
+  contactId?: string;
+  dealId?: string;
+  reminder24hEnabled: boolean;
+  syncToDailySchedule: boolean;
+}): Promise<{ event: CalendarEventRow; dealAdvanced: boolean }> {
+  const supabase = await createServerSupabaseClient();
+
+  const startAt = new Date(`${params.date}T${params.startTime}:00`).toISOString();
+  const endAt = new Date(`${params.date}T${params.endTime}:00`).toISOString();
+  const effectiveAssignee = params.assignedTo ?? params.actorUserId;
+
+  const { data, error } = await supabase
+    .from("calendar_events")
+    .insert({
+      organization_id: params.organizationId,
+      assigned_to: effectiveAssignee,
+      property_id: params.propertyId ?? null,
+      contact_id: params.contactId ?? null,
+      deal_id: params.dealId ?? null,
+      title: params.title,
+      description: params.description?.trim() || null,
+      event_type: params.eventType,
+      start_at: startAt,
+      end_at: endAt,
+      status: "scheduled",
+      reminder_24h_enabled: params.reminder24hEnabled,
+    })
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      `No se pudo agendar el evento: ${error?.message ?? "sin respuesta"}`
+    );
+  }
+
+  let dealAdvanced = false;
+
+  // Hito oficial de BRIEF.md: agendar una visita mueve el deal vinculado desde
+  // `ai_qualified` a `visit_pending` y deja constancia en `audit_logs`.
+  if (params.eventType === "showing" && params.dealId) {
+    const { data: linkedDeal } = await supabase
+      .from("deals")
+      .select("id, stage, title")
+      .eq("id", params.dealId)
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (linkedDeal && linkedDeal.stage === "ai_qualified") {
+      const { error: dealErr } = await supabase
+        .from("deals")
+        .update({
+          stage: "visit_pending",
+          stage_changed_at: new Date().toISOString(),
+          next_step: `Visita agendada: ${params.date} ${params.startTime}`,
+        })
+        .eq("id", linkedDeal.id)
+        .eq("organization_id", params.organizationId);
+
+      if (!dealErr) {
+        dealAdvanced = true;
+        await recordAuditLog(
+          {
+            organizationId: params.organizationId,
+            actorType: "user",
+            actorId: params.actorUserId,
+            action: "deal.stage_auto_advanced",
+            entityType: "deal",
+            entityId: linkedDeal.id,
+            metadata: {
+              from_stage: "ai_qualified",
+              to_stage: "visit_pending",
+              trigger_event_id: data.id,
+            },
+          },
+          supabase
+        );
+      }
+    }
+  }
+
+  // Sincronización con Cronograma diario si el evento cae hoy y fue solicitado
+  if (params.syncToDailySchedule && params.date === getTodayIsoDate()) {
+    await supabase.from("daily_schedule_items").insert({
+      organization_id: params.organizationId,
+      assigned_to: effectiveAssignee,
+      title: params.title,
+      source: "broker",
+      scheduled_date: params.date,
+      scheduled_time: `${params.startTime}:00`,
+      status: "pending",
+      related_entity_type: "calendar_event",
+      related_entity_id: data.id,
+    });
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: "calendar_event.created",
+      entityType: "calendar_event",
+      entityId: data.id,
+      metadata: {
+        title: data.title,
+        event_type: data.event_type,
+        start_at: data.start_at,
+        reminder_24h_enabled: data.reminder_24h_enabled,
+        deal_advanced_to_visit_pending: dealAdvanced,
+      },
+    },
+    supabase
+  );
+
+  return { event: data, dealAdvanced };
+}
+
+export async function updateCalendarEventRecord(params: {
+  organizationId: string;
+  actorUserId: string;
+  eventId: string;
+  title: string;
+  description?: string;
+  eventType: CalendarEventType;
+  status: CalendarEventStatus;
+  date: string;
+  startTime: string;
+  endTime: string;
+  assignedTo?: string;
+  propertyId?: string;
+  contactId?: string;
+  dealId?: string;
+  reminder24hEnabled: boolean;
+}): Promise<CalendarEventRow> {
+  const supabase = await createServerSupabaseClient();
+
+  const startAt = new Date(`${params.date}T${params.startTime}:00`).toISOString();
+  const endAt = new Date(`${params.date}T${params.endTime}:00`).toISOString();
+
+  const { data, error } = await supabase
+    .from("calendar_events")
+    .update({
+      title: params.title,
+      description: params.description?.trim() || null,
+      event_type: params.eventType,
+      status: params.status,
+      start_at: startAt,
+      end_at: endAt,
+      assigned_to: params.assignedTo ?? null,
+      property_id: params.propertyId ?? null,
+      contact_id: params.contactId ?? null,
+      deal_id: params.dealId ?? null,
+      reminder_24h_enabled: params.reminder24hEnabled,
+      ...(params.status === "confirmed"
+        ? { lead_confirmed_at: new Date().toISOString() }
+        : {}),
+    })
+    .eq("id", params.eventId)
+    .eq("organization_id", params.organizationId)
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      `No se pudo actualizar el evento: ${error?.message ?? "no encontrado"}`
+    );
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: "calendar_event.updated",
+      entityType: "calendar_event",
+      entityId: data.id,
+      metadata: {
+        title: data.title,
+        status: data.status,
+        start_at: data.start_at,
+      },
+    },
+    supabase
+  );
+
+  return data;
+}
+
+export async function updateCalendarEventStatusRecord(params: {
+  organizationId: string;
+  actorUserId: string;
+  eventId: string;
+  status: CalendarEventStatus;
+}): Promise<CalendarEventRow> {
+  const supabase = await createServerSupabaseClient();
+
+  const { data, error } = await supabase
+    .from("calendar_events")
+    .update({
+      status: params.status,
+      ...(params.status === "confirmed"
+        ? { lead_confirmed_at: new Date().toISOString() }
+        : {}),
+    })
+    .eq("id", params.eventId)
+    .eq("organization_id", params.organizationId)
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      `No se pudo actualizar el estado del evento: ${
+        error?.message ?? "no encontrado"
+      }`
+    );
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: `calendar_event.${params.status}`,
+      entityType: "calendar_event",
+      entityId: data.id,
+      metadata: {
+        title: data.title,
+        status: params.status,
+      },
+    },
+    supabase
+  );
+
+  return data;
+}

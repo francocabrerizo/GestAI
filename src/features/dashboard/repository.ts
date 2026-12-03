@@ -14,41 +14,182 @@ import {
   type DashboardMetrics,
 } from "./domain";
 
+export interface DashboardEntityOption {
+  id: string;
+  label: string;
+}
+
+export interface DashboardReferenceCatalog {
+  properties: DashboardEntityOption[];
+  contacts: DashboardEntityOption[];
+  deals: DashboardEntityOption[];
+  members: DashboardEntityOption[];
+}
+
+export async function getDashboardReferenceCatalog(
+  organizationId: string
+): Promise<DashboardReferenceCatalog> {
+  const supabase = await createServerSupabaseClient();
+
+  const [propsRes, contactsRes, dealsRes, membersRes] = await Promise.all([
+    supabase
+      .from("properties")
+      .select("id, title, code")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .limit(100),
+    supabase
+      .from("contacts")
+      .select("id, full_name")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .order("full_name", { ascending: true })
+      .limit(100),
+    supabase
+      .from("deals")
+      .select("id, title")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .limit(100),
+    supabase
+      .from("organization_members")
+      .select("user_id, users(id, full_name)")
+      .eq("organization_id", organizationId)
+      .eq("is_active", true),
+  ]);
+
+  const members: DashboardEntityOption[] = [];
+  for (const m of membersRes.data ?? []) {
+    const u = Array.isArray(m.users) ? m.users[0] : m.users;
+    if (u) {
+      members.push({ id: u.id, label: u.full_name });
+    }
+  }
+
+  return {
+    properties: (propsRes.data ?? []).map((p) => ({
+      id: p.id,
+      label: p.code ? `[${p.code}] ${p.title}` : p.title,
+    })),
+    contacts: (contactsRes.data ?? []).map((c) => ({
+      id: c.id,
+      label: c.full_name,
+    })),
+    deals: (dealsRes.data ?? []).map((d) => ({
+      id: d.id,
+      label: d.title,
+    })),
+    members,
+  };
+}
+
 /**
- * Servicio server-side real de métricas del Dashboard.
- * En Slice 0 valida el tenant en PostgreSQL y devuelve la estructura real
- * inicializada en 0 hasta conectar las tablas `properties` y `leases` en Slice 1.
+ * Servicio server-side real de KPIs del Dashboard conectados a PostgreSQL (`contracts` + `financial_entries`).
+ * Nunca mezcla USD y ARS ni inventa tipos de cambio: prioriza la moneda por defecto (o la única con contratos)
+ * y expone el desglose de moneda secundaria si la inmobiliaria administra contratos en ambas divisas.
  */
 export async function getDashboardMetrics(
   orgId: string,
   fallbackCurrency: Currency = "USD"
 ): Promise<DashboardMetrics> {
   const supabase = await createServerSupabaseClient();
+  const currentMonthIso = new Date().toISOString().slice(0, 7);
+  const currentPeriodDate = `${currentMonthIso}-01`;
 
-  const { data: org } = await supabase
-    .from("organizations")
-    .select("id, default_currency")
-    .eq("id", orgId)
-    .maybeSingle();
+  const [orgRes, contractsRes, rentEntriesRes] = await Promise.all([
+    supabase
+      .from("organizations")
+      .select("id, default_currency")
+      .eq("id", orgId)
+      .maybeSingle(),
+    supabase
+      .from("contracts")
+      .select("id, property_id, monthly_rent, currency")
+      .eq("organization_id", orgId)
+      .in("status", ["active", "expiring"])
+      .is("deleted_at", null),
+    supabase
+      .from("financial_entries")
+      .select("id, contract_id, property_id, amount, currency")
+      .eq("organization_id", orgId)
+      .eq("entry_type", "rent_income")
+      .eq("status", "paid")
+      .eq("period_month", currentPeriodDate),
+  ]);
 
-  const currency: Currency = org?.default_currency
-    ? normalizeCurrency(org.default_currency)
+  const preferredCurrency: Currency = orgRes.data?.default_currency
+    ? normalizeCurrency(orgRes.data.default_currency)
     : fallbackCurrency;
-  const rentedPropertiesCount = 0;
-  const paidPropertiesCount = 0;
-  const collectedAmount = 0;
-  const expectedMonthlyAmount = 0;
+
+  const activeContracts = contractsRes.data ?? [];
+  const paidEntries = rentEntriesRes.data ?? [];
+
+  const rentedPropertyIds = new Set<string>();
+  const expectedByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
+
+  for (const contract of activeContracts) {
+    rentedPropertyIds.add(contract.property_id);
+    const cur = normalizeCurrency(contract.currency);
+    expectedByCurrency[cur] += Number(contract.monthly_rent ?? 0);
+  }
+
+  const paidPropertyIds = new Set<string>();
+  const collectedByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
+
+  for (const entry of paidEntries) {
+    if (entry.property_id && rentedPropertyIds.has(entry.property_id)) {
+      paidPropertyIds.add(entry.property_id);
+    } else if (entry.contract_id) {
+      const matched = activeContracts.find((c) => c.id === entry.contract_id);
+      if (matched) paidPropertyIds.add(matched.property_id);
+    }
+    const cur = normalizeCurrency(entry.currency);
+    collectedByCurrency[cur] += Number(entry.amount ?? 0);
+  }
+
+  const otherCurrency: Currency = preferredCurrency === "USD" ? "ARS" : "USD";
+  const primaryCurrency: Currency =
+    expectedByCurrency[preferredCurrency] === 0 &&
+    collectedByCurrency[preferredCurrency] === 0 &&
+    (expectedByCurrency[otherCurrency] > 0 ||
+      collectedByCurrency[otherCurrency] > 0)
+      ? otherCurrency
+      : preferredCurrency;
+
+  const secondaryCurrencyCandidate: Currency =
+    primaryCurrency === "USD" ? "ARS" : "USD";
+  const hasSecondary =
+    expectedByCurrency[secondaryCurrencyCandidate] > 0 ||
+    collectedByCurrency[secondaryCurrencyCandidate] > 0;
+
+  const collectedAmount = Math.round(collectedByCurrency[primaryCurrency] * 100) / 100;
+  const expectedMonthlyAmount =
+    Math.round(expectedByCurrency[primaryCurrency] * 100) / 100;
 
   return {
-    rentedPropertiesCount,
-    paidPropertiesCount,
+    rentedPropertiesCount: rentedPropertyIds.size,
+    paidPropertiesCount: paidPropertyIds.size,
     collectedAmount,
     expectedMonthlyAmount,
     collectionProgressPercent: computeCollectionProgress(
       collectedAmount,
       expectedMonthlyAmount
     ),
-    currency,
+    currency: primaryCurrency,
+    ...(hasSecondary
+      ? {
+          secondaryCurrency: secondaryCurrencyCandidate,
+          secondaryCollectedAmount:
+            Math.round(collectedByCurrency[secondaryCurrencyCandidate] * 100) /
+            100,
+          secondaryExpectedAmount:
+            Math.round(expectedByCurrency[secondaryCurrencyCandidate] * 100) /
+            100,
+        }
+      : {}),
+    periodMonthLabel: currentMonthIso,
   };
 }
 
@@ -77,6 +218,10 @@ export async function createPendingTask(params: {
   title: string;
   description?: string;
   priority: TaskPriority;
+  assignedTo?: string;
+  propertyId?: string;
+  contactId?: string;
+  dealId?: string;
 }): Promise<TaskRow> {
   const supabase = await createServerSupabaseClient();
 
@@ -84,7 +229,11 @@ export async function createPendingTask(params: {
     .from("tasks")
     .insert({
       organization_id: params.organizationId,
-      assigned_to: params.userId,
+      assigned_to: params.assignedTo ?? params.userId,
+      created_by: params.userId,
+      property_id: params.propertyId ?? null,
+      contact_id: params.contactId ?? null,
+      deal_id: params.dealId ?? null,
       title: params.title,
       description: params.description?.trim() || null,
       priority: params.priority,
@@ -110,6 +259,10 @@ export async function createPendingTask(params: {
       metadata: {
         title: data.title,
         priority: data.priority,
+        assigned_to: data.assigned_to,
+        property_id: data.property_id,
+        contact_id: data.contact_id,
+        deal_id: data.deal_id,
       },
     },
     supabase
@@ -192,6 +345,8 @@ export async function createBrokerDailyScheduleItem(params: {
   title: string;
   scheduledDate: string;
   scheduledTime: string | null;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
 }): Promise<DailyScheduleItemRow> {
   const supabase = await createServerSupabaseClient();
 
@@ -205,6 +360,8 @@ export async function createBrokerDailyScheduleItem(params: {
       scheduled_date: params.scheduledDate,
       scheduled_time: params.scheduledTime,
       status: "pending",
+      related_entity_type: params.relatedEntityType ?? null,
+      related_entity_id: params.relatedEntityId ?? null,
     })
     .select("*")
     .single();
@@ -228,6 +385,8 @@ export async function createBrokerDailyScheduleItem(params: {
         source: data.source,
         scheduled_date: data.scheduled_date,
         scheduled_time: data.scheduled_time,
+        related_entity_type: data.related_entity_type,
+        related_entity_id: data.related_entity_id,
       },
     },
     supabase

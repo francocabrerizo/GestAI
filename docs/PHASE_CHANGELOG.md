@@ -1,0 +1,217 @@
+# Registro de Cambios por Fase — GestAI
+
+Documento acumulativo de trazabilidad técnica, archivos modificados, seguridad y guía de pruebas manuales de cada paso/fase ejecutada.
+
+---
+
+## Paso 0 — Bugfix `Date.now()` en prerenderizado de Next.js 16.5
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - Diagnóstico de causa raíz: con `cacheComponents: true` y `partialPrefetching: true`, Next.js 16.5 resolvía `cookies()` durante el prerenderizado en tiempo de ejecución (prefetch) del App Shell; al invocarse `getAuthContext()`, `@supabase/auth-js` ejecutaba `Date.now()` internamente y disparaba el error de prerenderizado en todas las rutas `(crm)`.
+  - Se desactivaron `cacheComponents` y `partialPrefetching` en `next.config.ts` (manteniendo `output: "standalone"` y `<Suspense>` de streaming), garantizando renderizado dinámico por request (`ƒ`) en el 100% de las rutas protegidas del CRM sin riesgo de caché compartida entre tenants.
+- **Archivos creados y modificados:**
+  - Raíz: `next.config.ts`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin cambios en esquema SQL ni en migraciones aplicadas. Mantiene aislamiento por sesión/cookies y RLS intacto en el 100% de las rutas. Cero datos mockeados.
+- **Cómo probarlo cuando vuelva:**
+  1. Correr `npm run dev` e iniciar sesión en `http://localhost:3000/login`.
+  2. Navegar a `/`, `/team`, `/pipeline` y `/billing`.
+  3. Verificar que no aparece ningún error de `Date.now()` ni overlay de Next.js en consola o navegador.
+- **Pendientes / Credenciales necesarias:** Ninguna adicional.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run build` (**0 errores**, 17/17 rutas compiladas con `ƒ (Dynamic)` en todas las rutas protegidas y `output: "standalone"`).
+
+---
+
+## Fase 3 — Mis propiedades (`/properties`) y Contactos 360° (`/contacts`)
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Mis propiedades (`/properties`):**
+    - Sub-barra lateral de categorías (`Todas`, `Compradas`, `En venta`, `Alquiladas`, `En alquiler`) calculadas sobre la columna generada `category` de PostgreSQL (`operation_type` + `status`), buscador en tiempo real y grilla de propiedades con portada firmada (`Signed URL`).
+    - Alta dual: modal manual con validación Zod (coherencia `operation_type`/`status`, `NUMERIC(14,2)` + `currency USD/ARS`, `area_unit m2/sqft`, propietario y agente asignado) y botón *Alta vía Gest AI* conectado al chatbox omnipresente (`openGestAiCopilot`).
+    - Panel de gestión por propiedad: galería de imágenes/documentos vía `src/shared/storage/index.ts` (solo `storage_path` relativo `{orgId}/properties/{uuid}-{file}`), selección de portada y borrado sincronizado en Storage + DB, datos reales del inquilino activo y contratos (`contracts`), historial real de pagos (`financial_entries`), acceso a teléfono/contacto y soft delete (`deleted_at`).
+  - **Contactos 360° (`/contacts`):**
+    - Sub-barra de filtros (`Todos`, `Compradas`, `En venta`, `Alquiladas`, `En alquiler`, más filtro por roles múltiples `contact_roles TEXT[]`: `lead`, `tenant`, `owner`, `buyer`, `provider`, `other`), buscador, alta manual (incluyendo avatar vía `shared/storage` con `avatar_storage_path` relativo) y alta asistida por Gest AI.
+    - Ficha desplegable 360°: foto/avatar firmado, edad calculada desde `birth_date`, DNI (`national_id`), estado, presupuesto (`budget_min`/`budget_max` + `currency`), último pago registrado y próximo vencimiento reales desde `financial_entries`, contratos/propiedades vinculadas, historial real desde `audit_logs`/`tasks`, acceso rápido a mensaje/chat y soft delete (`deleted_at`).
+    - Panel derecho contextual **Últimos mensajes** alimentado por `conversations` y `messages` reales con botón `Ir al chat` y estado vacío honesto cuando aún no existen hilos.
+  - **Puente de eventos Gest AI:** `src/shared/lib/copilot-events.ts` integrado en `AppShell` y `AiCopilotDrawer` para pre-cargar prompts contextuales desde cualquier pantalla.
+- **Archivos creados y modificados:**
+  - Shared/UI: `src/shared/lib/copilot-events.ts`, `src/components/layout/AppShell.tsx`, `src/features/ai-copilot/components/AiCopilotDrawer.tsx`
+  - Properties: `src/features/properties/schema.ts`, `src/features/properties/domain.ts`, `src/features/properties/repository.ts`, `src/features/properties/actions.ts`, `src/features/properties/components/PropertyFormModal.tsx`, `src/features/properties/components/PropertiesClientView.tsx`, `src/features/properties/components/PropertiesWorkspace.tsx`, `src/app/(crm)/properties/page.tsx`
+  - Contacts: `src/features/contacts/schema.ts`, `src/features/contacts/domain.ts`, `src/features/contacts/repository.ts`, `src/features/contacts/actions.ts`, `src/features/contacts/components/ContactFormModal.tsx`, `src/features/contacts/components/ContactsClientView.tsx`, `src/features/contacts/components/ContactsWorkspace.tsx`, `src/app/(crm)/contacts/page.tsx`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin nuevas migraciones; 100% persistido sobre `properties`, `property_media`, `contacts`, `contracts`, `financial_entries`, `conversations`, `messages` y `audit_logs` bajo RLS multi-tenant. RBAC validado en servidor (`properties:read`, `properties:write`, `contacts:read`, `contacts:write`). Storage privado con prefijo `{organization_id}/...` y URLs firmadas temporales; cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Ir a `/properties`, crear una propiedad (ej. `En alquiler` en USD o ARS), subir fotos desde el panel de gestión, marcar una como portada y verificar que al recargar siguen cargando vía Signed URL.
+  2. Probar los filtros laterales (`Compradas`, `En venta`, `Alquiladas`, `En alquiler`), editar la propiedad y probar el botón de alta asistida con Gest AI.
+  3. Ir a `/contacts`, crear un contacto con múltiples roles (ej. `Propietario` + `Comprador`), DNI, fecha de nacimiento y foto de avatar.
+  4. Desplegar su ficha 360°, verificar edad, DNI, pagos/contratos vinculados, panel derecho de últimos mensajes y probar el soft delete.
+- **Pendientes / Credenciales necesarias:** Ninguna adicional para esta fase (los mensajes del panel derecho se poblarán con conversaciones reales al completar Fase 5).
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 17/17 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Fase 4 — Mi embudo (`/pipeline`), Calendario (`/calendar`), Tareas y Cronograma diario
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Mi embudo (`/pipeline`):**
+    - Tablero Kanban real de **5 columnas exactas** (`Leads calificados por IA`, `Visita pendiente`, `Negociación`, `Reservado`, `Cerrado`) con arrastre nativo (drag & drop) + selector rápido de etapa y cálculo en vivo de valor en cartera separado por moneda (`USD` y `ARS`).
+    - Filtro por rango de fechas con vista **día a día por defecto** (`Día` con selector/flechas + `7 días`, `Mes`, `Todo`), buscador, filtro por agente y filtro dedicado **`Sin asignar`** implementando la regla híbrida (`by_property_then_manual`): si se vincula a una propiedad con `assigned_agent_id`, hereda ese agente automáticamente; en caso contrario entra a la cola sin asignar con derivación manual en 1 clic.
+    - Tarjeta expandible con acceso directo a **`CHAT`** (`/chat?conversationId=...`), `Próximo paso`, `Último estado`, `Resumen por Gest AI` (conectado al copiloto omnipresente), acceso directo a agendar visita (`/calendar?dealId=...`), edición y soft delete (`deleted_at`).
+  - **Calendario (`/calendar`):**
+    - Grilla mensual completa mes a mes (lunes a domingo en español) con filtros por tipo (`Visita`, `Vencimiento`, `Reunión`, `Mantenimiento`, `Otro`) y panel contextual del día seleccionado.
+    - Detección real de conflictos horarios en servidor (`findCalendarConflicts`) antes de guardar, con opción explícita de confirmación o ajuste de franja.
+    - Regla de negocio activa: agendar una `Visita` vinculada a una oportunidad en `Leads calificados por IA` la mueve automáticamente a `Visita pendiente` y registra `audit_logs`, además de sincronizar opcionalmente con el Cronograma diario cuando cae hoy.
+  - **Recordatorio automático 24h (`/api/cron/reminders-24h`):**
+    - Endpoint interno protegido mediante comparación de tiempo constante (`crypto.timingSafeEqual`) sobre `CRON_SECRET`.
+    - Consulta eventos pendientes de aviso 24h vía `service_role`; cuando `ZERNIO_API_KEY` no está configurada responde de forma honesta y **no marca `reminder_24h_sent_at`** para garantizar idempotencia real al activar Zernio.
+  - **Tareas pendientes y Cronograma diario (`/`) enriquecidos:**
+    - Soporte opcional para vincular tareas a `property_id`, `contact_id`, `deal_id` y `assigned_to`, e ítems del cronograma a `related_entity_type` / `related_entity_id` con etiquetas clicables hacia cada módulo.
+- **Archivos creados y modificados:**
+  - Deals / Pipeline: `src/features/deals/schema.ts`, `src/features/deals/domain.ts`, `src/features/deals/repository.ts`, `src/features/deals/actions.ts`, `src/features/deals/components/DealFormModal.tsx`, `src/features/deals/components/PipelineClientView.tsx`, `src/features/deals/components/PipelineWorkspace.tsx`, `src/app/(crm)/pipeline/page.tsx`
+  - Calendar: `src/features/calendar/schema.ts`, `src/features/calendar/domain.ts`, `src/features/calendar/repository.ts`, `src/features/calendar/actions.ts`, `src/features/calendar/components/CalendarEventModal.tsx`, `src/features/calendar/components/CalendarClientView.tsx`, `src/features/calendar/components/CalendarOverview.tsx`, `src/app/(crm)/calendar/page.tsx`
+  - Cron & Messaging Hook: `src/shared/messaging/reminder-dispatcher.ts`, `src/app/api/cron/reminders-24h/route.ts`
+  - Dashboard links: `src/features/dashboard/schema.ts`, `src/features/dashboard/repository.ts`, `src/features/dashboard/actions.ts`, `src/features/dashboard/components/DashboardView.tsx`, `src/features/dashboard/components/PendingTasksPanel.tsx`, `src/features/dashboard/components/DailySchedulePanel.tsx`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin nuevas migraciones; 100% persistido en `deals`, `calendar_events`, `tasks`, `daily_schedule_items` y `audit_logs` bajo RLS multi-tenant. RBAC validado en servidor (`deals:read`, `calendar:read`, `calendar:write`, `dashboard:read`). Endpoint cron protegido con `CRON_SECRET`. Cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Ir a `/pipeline`, crear una oportunidad sin propiedad (entra a `Sin asignar`) y otra vinculada a una propiedad con agente (se asigna automáticamente).
+  2. Cambiar el filtro de fechas (`Día` / `7 días` / `Todo`), arrastrar una tarjeta entre las 5 columnas, desplegarla y probar `CHAT`, `Analizar con Gest AI` y reasignación.
+  3. Ir a `/calendar`, agendar una visita vinculada a una oportunidad en `Leads calificados por IA` y comprobar: (a) aparece en el mes y en el panel del día, (b) el deal avanzó automáticamente a `Visita pendiente`, (c) intentar agendar otra visita a la misma hora dispara la alerta real de conflicto.
+  4. En `/`, crear una tarea vinculada a una propiedad/oportunidad y verificar los chips de acceso directo.
+- **Pendientes / Credenciales necesarias:** Configurar `CRON_SECRET` en el entorno VPS/Coolify para invocar `/api/cron/reminders-24h`, y `ZERNIO_API_KEY` para el despacho saliente real por WhatsApp.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 18/18 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Fase 5 — Inbox Multicanal (`/chat`), `channel_connections`, Adaptador Zernio y Webhook Genérico
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Capa de mensajería desacoplada (`src/shared/messaging/`):**
+    - `zernio.ts`: adaptador exclusivo de servidor para WhatsApp, Instagram y Messenger vía Zernio API con verificación HMAC-SHA256 en tiempo constante (`crypto.timingSafeEqual`) y manejo honesto cuando `ZERNIO_API_KEY` no está configurada (guarda el mensaje en DB con `delivery_status = 'queued'` sin fingir envíos).
+    - `ingestion.ts`: pipeline idempotente compartido para webhooks entrantes con deduplicación estricta en `webhook_events(provider, external_event_id)`, resolución multi-tenant vía `channel_connections(provider, external_account_id)`, alta/búsqueda de `contacts` y regla híbrida de asignación (`properties.assigned_agent_id` o cola `Sin asignar`).
+    - `reminder-dispatcher.ts` unificado sobre `sendZernioOutboundMessage` para el cron `/api/cron/reminders-24h`.
+  - **Endpoints de Webhooks:**
+    - `POST /api/webhooks/zernio`: valida firma `ZERNIO_WEBHOOK_SECRET` e ingesta WhatsApp / Instagram / Messenger.
+    - `POST /api/webhooks/generic`: protegido con `GENERIC_WEBHOOK_SECRET`, listo para portales (Zonaprop/Zillow), Telegram y SMS.
+  - **Inbox Multicanal (`/chat` en 3 columnas):**
+    - Columna izquierda: lista omnicanal filtrable por canal (`WhatsApp`, `IG`, `Messenger`), cola `Sin asignar`, badges `IA activa` / `Humano`, modal *Nueva conversación* y modal *Conexiones de canales* (`channel_connections`, protegido con `team:manage`).
+    - Columna central: hilo con píldora de propiedad (`Publicación: ...`), interruptor **`Tomar control (Human Takeover)` / `Reactivar Gest AI`**, autoría explícita (`IA · Gest AI` / nombre del agente / cliente), estado de entrega honesto y compositor real.
+    - Columna derecha: ficha resumida del contacto (origen, presupuesto, etiquetas, agente asignado), tarjeta de sugerencia Gest AI, respuestas rápidas y modal **`Agendar visita`** que crea un evento real en `calendar_events` + mueve el deal vinculado a `Visita pendiente`.
+- **Archivos creados y modificados:**
+  - Messaging & Webhooks: `src/shared/messaging/zernio.ts`, `src/shared/messaging/reminder-dispatcher.ts`, `src/shared/messaging/ingestion.ts`, `src/app/api/webhooks/zernio/route.ts`, `src/app/api/webhooks/generic/route.ts`
+  - Chat / Inbox: `src/features/chat/schema.ts`, `src/features/chat/domain.ts`, `src/features/chat/repository.ts`, `src/features/chat/actions.ts`, `src/features/chat/components/ChannelConnectionsModal.tsx`, `src/features/chat/components/ChatClientView.tsx`, `src/features/chat/components/ChatWorkspace.tsx`, `src/app/(crm)/chat/page.tsx`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin nuevas migraciones; 100% persistido en `conversations`, `messages`, `channel_connections`, `webhook_events`, `calendar_events`, `deals` y `audit_logs`. RBAC validado en servidor (`chat:write`, `team:manage` para canales, `calendar:write` para agendar visitas). `ZERNIO_API_KEY` y `ZERNIO_WEBHOOK_SECRET` aislados 100% en servidor. Cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Ir a `/chat`, hacer clic en *Nueva conversación*, seleccionar un contacto y una propiedad y enviar un mensaje.
+  2. Verificar que el mensaje persiste en DB al recargar, muestra banner transparente si falta `ZERNIO_API_KEY`, y aparece también en el panel derecho *Últimos mensajes* de `/contacts`.
+  3. Probar el botón *Tomar control (Human Takeover)*, las respuestas rápidas, la reasignación de agente y el botón *Agendar visita* desde la ficha derecha.
+  4. Abrir *Canales* (con rol Owner/`team:manage`) para registrar un `external_account_id` de Zernio o webhook genérico y ver las URLs de webhook listas.
+- **Pendientes / Credenciales necesarias:** Cargar `ZERNIO_API_KEY`, `ZERNIO_WEBHOOK_SECRET` (y opcionalmente `GENERIC_WEBHOOK_SECRET`) en `.env.local` / VPS para habilitar entrega real en WhatsApp/IG/Messenger y recepción de webhooks externos.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 20/20 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Fase 6 — Alquileres (`/leases`), Facturación (`/billing`) y Mantenimiento (`/maintenance`)
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Alquileres (`/leases`):**
+    - 3 KPIs reales de cartera (`Contratos vigentes`, `Renta mensual total` desglosada por `ARS`/`USD`, y `Cobranza del mes %`), buscador y botón *Gestionar con Gest AI*.
+    - Vista en 3 columnas: detalle del contrato activo, lista de contratos y columna contextual **Próximos vencimientos** (alertas tempranas de vencimiento de contrato y de fechas de ajuste).
+    - **Ajustes manuales ICL/IPC:** modal donde el broker ingresa el porcentaje oficial publicado y recalcula el nuevo canon mensual actualizando `monthly_rent`, `last_adjustment_pct`, `last_adjustment_at` y `next_adjustment_date` + `audit_logs`.
+    - **Liquidación mensual al propietario (`Alquiler - Comisión % - Gastos = Neto`):** genera un **PDF liviano con `pdf-lib`** en servidor (`src/features/contracts/pdf.ts`), lo sube al bucket privado vía `src/shared/storage/index.ts` guardando únicamente `settlement_pdf_storage_path` relativo en `financial_entries`, entrega enlace firmado de descarga y permite envío amigable por WhatsApp vía Zernio (manejando de forma transparente la ausencia de `ZERNIO_API_KEY`).
+    - **Encuestas trimestrales al inquilino:** programación automática al crear contrato activo, registro manual de respuestas (1–10) y endpoint cron `/api/cron/tenant-surveys` protegido con `CRON_SECRET`.
+  - **Facturación (`/billing`):**
+    - Libro centralizado real sobre `financial_entries` con KPIs por moneda (`USD` y `ARS`, sin mezclar monedas), filtros por moneda, estado, tipo y mes, alta manual de movimientos, cambio de estado (`Pagado`/`Anulado`) y carga de comprobantes privados vía `shared/storage` (`receipt_storage_path` relativo + Signed URL).
+  - **Mantenimiento (`/maintenance`):**
+    - Gestión real de órdenes de trabajo (`work_orders`) vinculadas a propiedad, contrato, técnico (`organization_members`) y cargo (`owner`/`tenant`/`agency`).
+    - Sincronización automática con `financial_entries` (`maintenance_expense`) al completar una orden con costo real, y flujo de **calificación post-visita 1 al 10** en `service_reviews` que recalcula en tiempo real `organization_members.rating_avg` y `rating_count` (reflejado inmediatamente en `/team`).
+- **Archivos creados y modificados:**
+  - Dependencias: `package.json`, `package-lock.json` (`pdf-lib`, `ai`, `@ai-sdk/google`, `@ai-sdk/openai`)
+  - Contracts / Leases: `src/features/contracts/schema.ts`, `src/features/contracts/domain.ts`, `src/features/contracts/pdf.ts`, `src/features/contracts/repository.ts`, `src/features/contracts/actions.ts`, `src/features/contracts/components/LeasesClientView.tsx`, `src/features/contracts/components/LeasesWorkspace.tsx`, `src/app/(crm)/leases/page.tsx`, `src/app/api/cron/tenant-surveys/route.ts`
+  - Billing: `src/features/billing/schema.ts`, `src/features/billing/domain.ts`, `src/features/billing/repository.ts`, `src/features/billing/actions.ts`, `src/features/billing/components/BillingClientView.tsx`, `src/features/billing/components/BillingWorkspace.tsx`, `src/app/(crm)/billing/page.tsx`
+  - Maintenance: `src/features/maintenance/schema.ts`, `src/features/maintenance/domain.ts`, `src/features/maintenance/repository.ts`, `src/features/maintenance/actions.ts`, `src/features/maintenance/components/MaintenanceClientView.tsx`, `src/features/maintenance/components/MaintenanceWorkspace.tsx`, `src/app/(crm)/maintenance/page.tsx`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin nuevas migraciones; 100% persistido en `contracts`, `financial_entries`, `work_orders`, `service_reviews`, `tenant_surveys` y `audit_logs` bajo RLS multi-tenant. RBAC validado en servidor (`leases:read`, `billing:read`, `billing:write`, `maintenance:write`). Comprobantes y PDFs almacenados únicamente como `storage_path` relativos en Storage privado. Cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Ir a `/leases`, crear un contrato activo (ej. en `ARS` con índice `ICL` cada 3 meses y comisión 5%), registrar el cobro del mes y probar *Aplicar % manual* para verificar el recálculo inmediato.
+  2. Abrir *Liquidar al propietario (PDF)*, generar la liquidación y hacer clic en *Descargar PDF* para validar el comprobante descargado desde Storage privado vía Signed URL.
+  3. Ir a `/billing`, filtrar por moneda/mes, verificar que aparecen el cobro de alquiler, la comisión y la liquidación con su botón *PDF Liquidación*, y subir un comprobante adjunto a cualquier movimiento.
+  4. Ir a `/maintenance`, crear una orden asignada a un miembro del equipo, completarla con costo real (verifica que aparece el gasto en `/billing`) y registrar una calificación 1–10; luego ir a `/team` -> *Gestionar* sobre ese miembro y verificar que su promedio se actualizó.
+- **Pendientes / Credenciales necesarias:** Configurar `CRON_SECRET` en el VPS para `/api/cron/tenant-surveys` y `ZERNIO_API_KEY` para envío real por WhatsApp de liquidaciones y encuestas trimestrales.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 21/21 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Fase 7 — Agente Gest AI (`/ai` + Chatbox Omnipresente + Capa LLM Agnóstica + 6 Tools bajo RLS)
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Capa LLM agnóstica exclusiva de servidor (`src/shared/ai/`):**
+    - `provider.ts`: abstracción sobre Vercel AI SDK (`ai` + `@ai-sdk/google` + `@ai-sdk/openai`) controlada por `LLM_PROVIDER` (`gemini` por defecto, `openai` alternativo), `LLM_MODEL` (`gemini-2.5-flash` / `gpt-4o-mini`) y `LLM_API_KEY`, sin exponer jamás credenciales al navegador.
+    - `tools.ts`: implementación de las **6 herramientas reales bajo RLS**:
+      1. `queryCrmData` (consulta real sobre `properties`, `contacts`, `deals`, `contracts`, `financial_entries`, `organization_members`).
+      2. `summarizeLeadContext` (lectura de hilos recientes de `conversations`/`messages` para resumir y sugerir respuestas).
+      3. `proposeCalendarEvent` (verificación real de choques en `calendar_events` + propuesta aprobable con aviso 24h).
+      4. `proposeTaskOrSchedule` (propuesta aprobable de `tasks` o `daily_schedule_items`).
+      5. `proposeCrmRecord` (alta guiada aprobable de `properties` o `contacts`).
+      6. `proposeHumanTakeover` (propuesta aprobable para pausar IA en una conversación).
+    - Regla estricta de gobernanza aplicada: **100% de las escrituras en el CRM** pasan por `ai_action_proposals` para confirmación explícita del usuario; cuando falta `LLM_API_KEY`, degrada de forma honesta a modo local asistido sobre PostgreSQL real.
+    - `inbound-responder.ts`: conectado al pipeline entrante de webhooks Zernio (`src/shared/messaging/ingestion.ts`) para responder automáticamente consultas entrantes solo mientras `ai_mode = 'ai_active'` y guardar `ai_suggested_reply`, sin ejecutar mutaciones de negocio autónomas.
+  - **Chatbox omnipresente y Centro de Control (`/ai`):**
+    - `AiCopilotDrawer.tsx`: soporta respuestas directas de lectura sobre PostgreSQL + previsualización y aprobación/rechazo de los 6 tipos de propuesta (`create_calendar_event`, `add_daily_schedule_item`, `create_task`, `create_property`, `create_contact`, `enable_human_takeover`).
+    - `AiControlCenter.tsx` + `AiControlCenterClient.tsx`: panel en `/ai` con estado del proveedor LLM, matriz de las 6 herramientas RLS, aprobación/rechazo interactivo de propuestas pendientes y feed en vivo de `audit_logs`.
+- **Archivos creados y modificados:**
+  - AI Layer: `src/shared/ai/provider.ts`, `src/shared/ai/tools.ts`, `src/shared/ai/inbound-responder.ts`
+  - Webhook auto-reply hook: `src/shared/messaging/ingestion.ts`
+  - AI Copilot UI & Execution: `src/features/ai-copilot/domain.ts`, `src/features/ai-copilot/repository.ts`, `src/features/ai-copilot/actions.ts`, `src/features/ai-copilot/components/AiCopilotDrawer.tsx`, `src/features/ai-copilot/components/AiControlCenterClient.tsx`, `src/features/ai-copilot/components/AiControlCenter.tsx`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:** Sin nuevas migraciones; todas las consultas de lectura corren bajo `createServerSupabaseClient()` (RLS multi-tenant estricto) y cada aprobación valida el permiso RBAC correspondiente (`calendar:write`, `properties:write`, `contacts:write`, `chat:write`, `dashboard:read` + `ai:use`) grabando en `audit_logs`. `LLM_API_KEY` 100% aislada en servidor. Cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Abrir el chatbox *Gest AI* en cualquier pantalla y probar *"Dame un resumen real de mis propiedades, embudo sin asignar y contratos vigentes"* (lee cifras reales de tu tenant).
+  2. Probar *"Crear tarea urgente: revisar vencimientos del mes"* o *"Agendar visita mañana 11:00"*, revisar la tarjeta de propuesta y hacer clic en **Aprobar y Ejecutar**.
+  3. Ir a `/ai` para ver el estado del proveedor LLM, las 6 tools activas, aprobar/rechazar propuestas desde el centro de control y auditar los eventos en `audit_logs`.
+- **Pendientes / Credenciales necesarias:** Agregar `LLM_API_KEY` (y opcionalmente `LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) en `.env.local` / VPS para activar el razonamiento LLM completo.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 21/21 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Fase 8 — Dashboard Real (`/`), PWA + Web Push + Navegación Móvil y Preparación VPS
+
+- **Fase / Paso completado y estado:** Completado 100%
+- **Qué se construyó:**
+  - **Dashboard con los 3 KPIs reales (`/`):**
+    - `getDashboardMetrics` en `src/features/dashboard/repository.ts` ahora calcula en tiempo real desde PostgreSQL (`contracts` con estado `active`/`expiring` y `financial_entries` `rent_income` `paid` del mes en curso): `Propiedades alquiladas`, `Propiedades que pagaron` y `Dinero ingresado vs objetivo mensual + %`.
+    - Manejo multi-moneda honesto (`USD` / `ARS` sin inventar tipos de cambio): prioriza la moneda por defecto (o la divisa activa) y muestra el desglose secundario si existen contratos en ambas monedas.
+  - **PWA Instalable + Web Push + Navegación Móvil:**
+    - `src/app/manifest.ts` (`/manifest.webmanifest`), íconos de marca GestAI (`public/icons/icon-192.svg`, `public/icons/icon-512.svg`), Service Worker (`public/sw.js`) con soporte para eventos `push` y `notificationclick`, y metadatos PWA/viewport en `src/app/layout.tsx`.
+    - `src/features/notifications/actions.ts` y `PwaPushController.tsx` en la barra superior persistiendo suscripciones reales en `push_subscriptions` bajo RLS (con aviso honesto cuando aún faltan `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`).
+    - Barra de navegación móvil inferior fija en `AppShell.tsx` (`lg:hidden`) priorizando **Dashboard, Chat, Propiedades y Calendario** filtrados por permisos RBAC y sin scroll horizontal.
+  - **Preparación VPS (Docker / Coolify) y endurecimiento de rutas:**
+    - `src/app/api/health/route.ts` (`GET /api/health`) para healthchecks automáticos de contenedor.
+    - Exclusión explícita en `src/proxy.ts` y `src/shared/auth/middleware.ts` para `/api/health`, `/api/webhooks/*`, `/api/cron/*`, `/manifest.webmanifest` y `/sw.js`, evitando redirecciones a `/login` en llamadas máquina-a-máquina o assets PWA.
+    - `next.config.ts` actualizado para aplicar `turbopackPluginRuntimeStrategy: "forceWorkerThreads"` únicamente en Windows (`process.platform === "win32"`), dejando el contenedor Linux limpio.
+    - `Dockerfile` multi-stage Node 22 Alpine para `output: "standalone"` (usuario no-root `nextjs`, `HEALTHCHECK` incluido), `.dockerignore` y `.env.example` completo con documentación de crons VPS.
+- **Archivos creados y modificados:**
+  - Dashboard KPIs: `src/features/dashboard/domain.ts`, `src/features/dashboard/repository.ts`, `src/features/dashboard/components/KpiCardsRow.tsx`
+  - PWA & Web Push: `src/app/manifest.ts`, `public/icons/icon-192.svg`, `public/icons/icon-512.svg`, `public/sw.js`, `src/app/layout.tsx`, `src/features/notifications/actions.ts`, `src/features/notifications/components/PwaPushController.tsx`, `src/components/layout/AppShell.tsx`
+  - VPS, Health & Proxy: `src/app/api/health/route.ts`, `src/proxy.ts`, `src/shared/auth/middleware.ts`, `next.config.ts`, `Dockerfile`, `.dockerignore`, `.env.example`
+  - Docs: `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Base de datos y seguridad:**
+  - Auditoría final aprobada: **100% de llamadas `.auth.`** encapsuladas únicamente en `src/shared/auth/`; **100% de llamadas `.storage`** encapsuladas únicamente en `src/shared/storage/index.ts`; **0 secretos de servidor** (`SUPABASE_SERVICE_ROLE_KEY`, `ZERNIO_*`, `LLM_API_KEY`, `CRON_SECRET`, `VAPID_PRIVATE_KEY`) expuestos en código cliente ni en Git. Migración aplicada `20261203152000_gestai_v1_schema_rls.sql` intacta sin modificaciones. Cero mock data.
+- **Cómo probarlo cuando vuelva:**
+  1. Abrir `/` y verificar que los 3 KPIs reflejan exactamente los contratos activos y alquileres cobrados en el mes desde `/leases` y `/billing`.
+  2. Reducir el ancho del navegador a vista móvil (o abrir DevTools móvil) para validar la barra inferior fija (*Dashboard*, *Chat*, *Propiedades*, *Calendario*) sin scroll horizontal y la opción de instalar PWA (`/manifest.webmanifest` + `/sw.js`).
+  3. Probar `GET http://localhost:3000/api/health` y verificar respuesta `200 OK` JSON sin redirección a `/login`.
+  4. Para deploy en Coolify/VPS: conectar el repo GitHub usando `Dockerfile`, cargar las variables de `.env.example` y configurar 2 crons HTTP (`POST /api/cron/reminders-24h` cada 30 min y `POST /api/cron/tenant-surveys` diario) con header `Authorization: Bearer <CRON_SECRET>`.
+- **Pendientes / Credenciales necesarias (opcionales hasta pasar a producción):**
+  - `ZERNIO_API_KEY` y `ZERNIO_WEBHOOK_SECRET` (WhatsApp/IG/Messenger reales y envíos automáticos).
+  - `LLM_API_KEY` (+ `LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) para razonamiento LLM abierto en Gest AI.
+  - `CRON_SECRET` para disparar los crons en VPS/Coolify.
+  - `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
+- **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas compiladas con `output: "standalone"`).

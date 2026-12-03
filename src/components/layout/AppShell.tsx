@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -21,10 +21,15 @@ import {
 } from "lucide-react";
 import { AiCopilotDrawer } from "@/features/ai-copilot/components/AiCopilotDrawer";
 import { logoutAction } from "@/features/iam/actions";
+import { PwaPushController } from "@/features/notifications/components/PwaPushController";
 import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import type { AuthContext } from "@/shared/auth/session";
 import type { AiActionProposalRow } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
+import {
+  OPEN_COPILOT_EVENT,
+  type OpenCopilotEventDetail,
+} from "@/shared/lib/copilot-events";
 import { CRM_NAV_ITEMS, type NavIconKey } from "./navigation";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -52,6 +57,21 @@ export function AppShell({ auth, initialProposals, children }: AppShellProps) {
   const pathname = usePathname() || "/";
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotPrefill, setCopilotPrefill] = useState<string | null>(null);
+
+  useEffect(() => {
+    function handleOpenCopilot(event: Event) {
+      const custom = event as CustomEvent<OpenCopilotEventDetail>;
+      if (custom.detail?.prompt) {
+        setCopilotPrefill(custom.detail.prompt);
+      }
+      setCopilotOpen(true);
+    }
+
+    window.addEventListener(OPEN_COPILOT_EVENT, handleOpenCopilot);
+    return () =>
+      window.removeEventListener(OPEN_COPILOT_EVENT, handleOpenCopilot);
+  }, []);
 
   const visibleNavItems = CRM_NAV_ITEMS.filter((item) =>
     hasPermission(auth, item.permission)
@@ -228,6 +248,8 @@ export function AppShell({ auth, initialProposals, children }: AppShellProps) {
               {auth.organization.defaultRegion} · {auth.organization.defaultCurrency}
             </span>
 
+            <PwaPushController />
+
             {canUseAi ? (
               <button
                 type="button"
@@ -246,15 +268,58 @@ export function AppShell({ auth, initialProposals, children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 pb-24 pt-6 sm:px-6 lg:px-8 lg:py-8">
           {children}
         </main>
       </div>
 
+      {/* PWA Mobile Bottom Navigation (BRIEF.md: Dashboard, Chat, Propiedades, Calendario) */}
+      <nav
+        aria-label="Navegación móvil prioritaria"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-zinc-200/80 bg-white/95 backdrop-blur-md lg:hidden dark:border-white/[0.08] dark:bg-[#111313]/95"
+      >
+        <div className="mx-auto flex h-16 max-w-md items-center justify-around px-2">
+          {visibleNavItems
+            .filter((item) =>
+              ["/", "/chat", "/properties", "/calendar"].includes(item.href)
+            )
+            .map((item) => {
+              const Icon = ICON_MAP[item.icon];
+              const isActive =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname === item.href ||
+                    pathname.startsWith(`${item.href}/`);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cn(
+                    "flex flex-col items-center justify-center gap-1 rounded-2xl px-3 py-1.5 text-[10px] font-medium transition-colors",
+                    isActive
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-zinc-500 dark:text-zinc-400"
+                  )}
+                >
+                  <Icon className="h-5 w-5" />
+                  <span>
+                    {item.href === "/properties" ? "Propiedades" : item.label}
+                  </span>
+                </Link>
+              );
+            })}
+        </div>
+      </nav>
+
       {/* Retractable AI Copilot Drawer available on every CRM screen */}
       <AiCopilotDrawer
         open={copilotOpen}
-        onClose={() => setCopilotOpen(false)}
+        onClose={() => {
+          setCopilotOpen(false);
+          setCopilotPrefill(null);
+        }}
+        prefillPrompt={copilotPrefill}
+        onConsumePrefill={() => setCopilotPrefill(null)}
         initialProposals={initialProposals}
         organizationName={auth.organization.name}
         canUseAi={canUseAi}

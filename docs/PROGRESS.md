@@ -1,7 +1,8 @@
 # Progreso del Proyecto — GestAI
 
-- **Fase actual:** Fase 2 completada (Base standalone, `/change-password`, 11 secciones y *Mi equipo* 100% persistido) -> Lista para proponer **Fase 3** (*Mis propiedades* y *Contactos 360°*)
+- **Fase actual:** **GestAI v1 COMPLETADO 100%** (Paso 0 + Fases 1 a 8 verificadas con 0 errores)
 - **Fases completadas:**
+  - **Paso 0 — Bugfix `Date.now()` en Next.js 16.5:** Desactivados `cacheComponents` y `partialPrefetching` en `next.config.ts` para renderizado dinámico por sesión (`ƒ`) en el árbol `(crm)`. Verificado con `tsc` y `build` (0 errores).
   - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
     - Aplicada `supabase/migrations/20261203152000_gestai_v1_schema_rls.sql` en Supabase Cloud (`knhfoigpqouxlhtpwkjg`) vía `npx supabase db push --remote --yes`.
     - Generados los tipos reales en `src/shared/db/database.generated.ts` y `src/shared/db/types.ts`.
@@ -11,11 +12,29 @@
     - Agregada la 11ª sección oficial **Facturación** (`/billing`) y permisos `billing:read` / `billing:write` en `src/shared/auth/permissions.ts`.
     - Implementado cambio obligatorio de contraseña en primer ingreso (`/change-password` cuando `users.must_change_password = true`), actualizando Auth y `public.users` vía `service_role` exclusivamente dentro de `src/shared/auth/provider.ts`, sin loops de redirección y con cierre de sesión permitido.
     - Construido el módulo **Mi equipo** (`/team`) conectado 100% a Supabase: sub-barra de filtros por rol, CRUD de roles dinámicos con matriz granular de permisos y protección anti-escalada sobre `is_system_owner = true`, alta de miembros con contraseña temporal única generada con `crypto.randomBytes` (`email_confirm: true`, sin guardar clave en DB ni `audit_logs`), acciones reales (`Asignar tarea` -> `tasks`, `Enviar mensaje` -> `team_messages` directo, `Historial` -> `tasks` + `audit_logs`, `Gestionar` -> edición de rol/estado + lectura real de `service_reviews` 1–10) y **Chat interno de equipo** (`General` y `Directo`).
+  - **Fase 3 — Mis propiedades (`/properties`) y Contactos 360° (`/contacts`):**
+    - Construido el inventario de propiedades con sub-barra de categorías (`Compradas`, `En venta`, `Alquiladas`, `En alquiler`), galería de medios sobre `src/shared/storage/index.ts` (`storage_path` relativo + Signed URLs), panel de gestión (inquilino/contratos/pagos reales) y alta manual o vía Gest AI.
+    - Construido el directorio de Contactos 360° con roles múltiples (`contact_roles TEXT[]`), foto/avatar en Storage privado, cálculo de edad/DNI, pagos y contratos reales, panel derecho de últimos mensajes (`conversations`/`messages`) y soft delete en ambas entidades. Verificado con `tsc`, `lint` y `build` (0 errores).
+  - **Fase 4 — Mi embudo (`/pipeline`), Calendario (`/calendar`), Tareas y Cronograma diario:**
+    - Construido Kanban de 5 columnas con filtro día a día, cola `Sin asignar`, regla híbrida de asignación (`by_property_then_manual`), tarjeta expandida (`CHAT`, `Próximo paso`, `Último estado`, `Resumen por Gest AI`) y soft delete.
+    - Construido Calendario mes a mes con detección de conflictos en servidor, avance automático de deals a `Visita pendiente`, sincronización con Cronograma diario y endpoint cron `/api/cron/reminders-24h` protegido con `CRON_SECRET`.
+    - Enriquecidos *Tareas pendientes* y *Cronograma diario* en `/` con vínculos reales a propiedades, contactos y oportunidades. Verificado con `tsc`, `lint` y `build` (0 errores).
+  - **Fase 5 — Inbox Multicanal (`/chat`), `channel_connections`, Adaptador Zernio y Webhook Genérico:**
+    - Construido el adaptador server-only de Zernio (`src/shared/messaging/zernio.ts`), pipeline de ingesta idempotente (`src/shared/messaging/ingestion.ts`) y webhooks `/api/webhooks/zernio` y `/api/webhooks/generic`.
+    - Construido el Inbox de 3 columnas (`/chat`) con filtros por canal y `Sin asignar`, `Human Takeover`, `Publicación: ...`, sugerencias IA, respuestas rápidas, gestión de `channel_connections` y modal `Agendar visita`. Verificado con `tsc`, `lint` y `build` (0 errores).
+  - **Fase 6 — Alquileres (`/leases`), Facturación (`/billing`) y Mantenimiento (`/maintenance`):**
+    - Construido *Alquileres* con 3 KPIs, alertas manuales ICL/IPC, PDF liviano con `pdf-lib` en Storage privado (`settlement_pdf_storage_path` relativo + Signed URL), envío WhatsApp vía Zernio y cron `/api/cron/tenant-surveys`.
+    - Construido *Facturación* con libro multi-moneda (`USD`/`ARS`) y carga de comprobantes privados, y *Mantenimiento* con órdenes de trabajo sincronizadas con caja y reseñas 1–10 que actualizan `organization_members.rating_avg`. Verificado con `tsc`, `lint` y `build` (0 errores).
+  - **Fase 7 — Agente Gest AI (`/ai` + Chatbox omnipresente + 6 Tools bajo RLS):**
+    - Integrada capa LLM agnóstica exclusiva de servidor (`src/shared/ai/provider.ts` con Vercel AI SDK -> Google Gemini / OpenAI), 6 herramientas reales bajo RLS (`src/shared/ai/tools.ts`), auto-respuesta controlada en Zernio (`src/shared/ai/inbound-responder.ts`) y aprobación humana obligatoria en `ai_action_proposals` para todas las escrituras CRM. Verificado con `tsc`, `lint` y `build` (0 errores).
+  - **Fase 8 — Dashboard KPIs Reales (`/`), PWA + Web Push + Navegación Móvil y Preparación VPS:**
+    - Conectados los 3 KPIs reales del Dashboard (`contracts` + `financial_entries` multi-moneda sin mezclar USD/ARS).
+    - Agregados PWA (`src/app/manifest.ts`, `public/sw.js`, íconos SVG), suscripción Web Push (`push_subscriptions`), barra móvil inferior (Dashboard/Chat/Propiedades/Calendario), `/api/health`, exclusión de proxy para webhooks/crons/health/PWA, `Dockerfile` multi-stage standalone, `.dockerignore` y `.env.example` completo. Verificado con auditoría de seguridad + `tsc`, `lint` y `build` (0 errores, 23/23 rutas).
 - **Migraciones aplicadas vía Supabase CLI:**
   - `20261203152000_gestai_v1_schema_rls.sql`
-- **Estado de simulaciones / pendientes:**
-  - Los 3 KPIs del Dashboard (`getDashboardMetrics`) retornan `0` hasta conectar `contracts` y `financial_entries` en Fase 8.
-  - El drawer inicial de Gest AI aún opera con parser local determinístico hasta integrar la capa LLM agnóstica (Vercel AI SDK -> Gemini/OpenAI) en Fase 7.
-  - Las reseñas 1–10 (`service_reviews`) muestran estado vacío real hasta conectar el flujo post-visita vía WhatsApp en Fases 5 y 6.
-  - El alta de miembros entrega credenciales temporales en pantalla sin envío SMTP (envío por correo opcional en Fase 8).
-- **Próximo paso (Fase 3):** Presentar resumen de 3 líneas al Product Owner antes de editar código (*Mis propiedades* con `shared/storage` y *Contactos 360°* multi-rol).
+- **Estado de simulaciones / pendientes (cero mock data — solo credenciales externas opcionales para activar integraciones de terceros):**
+  - **Zernio:** Cargar `ZERNIO_API_KEY`, `ZERNIO_WEBHOOK_SECRET` (y `GENERIC_WEBHOOK_SECRET`) para entrega real en WhatsApp/IG/Messenger y webhooks entrantes.
+  - **LLM (Gest AI):** Cargar `LLM_API_KEY` (`LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) para habilitar el modelo conversacional completo sobre las 6 tools RLS (sin esta clave opera en modo local real sobre PostgreSQL).
+  - **Cron VPS:** Configurar `CRON_SECRET` y tareas HTTP hacia `/api/cron/reminders-24h` y `/api/cron/tenant-surveys`.
+  - **Web Push PWA:** Cargar `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
+- **Próximo paso:** Revisión funcional por el Product Owner usando `docs/PHASE_CHANGELOG.md` y despliegue en VPS / Coolify.

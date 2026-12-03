@@ -13,6 +13,10 @@ export interface DashboardMetrics {
   expectedMonthlyAmount: number;
   collectionProgressPercent: number;
   currency: Currency;
+  secondaryCurrency?: Currency;
+  secondaryCollectedAmount?: number;
+  secondaryExpectedAmount?: number;
+  periodMonthLabel: string;
 }
 
 export const TASK_PRIORITY_RANK: Record<TaskPriority, number> = {

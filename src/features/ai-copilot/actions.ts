@@ -1,12 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { runGestAiCopilotTurn } from "@/shared/ai/tools";
 import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import type { AiActionProposalRow } from "@/shared/db/types";
 import {
   approveAndExecuteAiProposal,
-  createScheduleProposalFromPrompt,
+  getPendingProposalById,
   rejectAiActionProposal,
 } from "./repository";
 import { createAiProposalSchema, reviewAiProposalSchema } from "./schema";
@@ -14,7 +15,11 @@ import { createAiProposalSchema, reviewAiProposalSchema } from "./schema";
 export interface ProposalActionResult {
   ok: boolean;
   proposal?: AiActionProposalRow;
+  proposals?: AiActionProposalRow[];
   message?: string;
+  usedLlm?: boolean;
+  provider?: string;
+  model?: string;
   error?: string;
 }
 
@@ -24,7 +29,6 @@ export async function createAiProposalAction(input: {
 }): Promise<ProposalActionResult> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.AI_USE);
-  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
 
   const parsed = createAiProposalSchema.safeParse(input);
   if (!parsed.success) {
@@ -36,19 +40,28 @@ export async function createAiProposalAction(input: {
   }
 
   try {
-    const proposal = await createScheduleProposalFromPrompt({
+    const turn = await runGestAiCopilotTurn({
       organizationId: ctx.organization.id,
+      organizationName: ctx.organization.name,
       userId: ctx.user.id,
-      prompt: parsed.data.prompt,
+      userName: ctx.user.fullName,
       pathname: parsed.data.pathname,
+      prompt: parsed.data.prompt,
     });
 
-    revalidatePath("/", "layout");
+    if (turn.createdProposals.length > 0) {
+      revalidatePath("/", "layout");
+      revalidatePath("/ai");
+    }
 
     return {
       ok: true,
-      proposal,
-      message: proposal.reasoning ?? "Propuesta lista para tu confirmación.",
+      proposal: turn.createdProposals[0],
+      proposals: turn.createdProposals,
+      message: turn.answer,
+      usedLlm: turn.usedLlm,
+      provider: turn.provider,
+      model: turn.model,
     };
   } catch (error) {
     return {
@@ -56,7 +69,7 @@ export async function createAiProposalAction(input: {
       error:
         error instanceof Error
           ? error.message
-          : "No se pudo generar la propuesta de agenda.",
+          : "No se pudo procesar tu solicitud con Gest AI.",
     };
   }
 }
@@ -66,7 +79,6 @@ export async function approveAiProposalAction(
 ): Promise<ProposalActionResult> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.AI_USE);
-  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
 
   const parsed = reviewAiProposalSchema.safeParse({ proposalId });
   if (!parsed.success) {
@@ -74,15 +86,43 @@ export async function approveAiProposalAction(
   }
 
   try {
+    const existing = await getPendingProposalById(
+      ctx.organization.id,
+      parsed.data.proposalId
+    );
+
+    // Validación granular RBAC en servidor según el tipo de acción a ejecutar
+    switch (existing.action_type) {
+      case "create_calendar_event":
+        assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
+        break;
+      case "create_property":
+        assertPermission(ctx, PERMISSIONS.PROPERTIES_WRITE);
+        break;
+      case "create_contact":
+        assertPermission(ctx, PERMISSIONS.CONTACTS_WRITE);
+        break;
+      case "enable_human_takeover":
+        assertPermission(ctx, PERMISSIONS.CHAT_WRITE);
+        break;
+      default:
+        assertPermission(ctx, PERMISSIONS.DASHBOARD_READ);
+        break;
+    }
+
     const result = await approveAndExecuteAiProposal({
       organizationId: ctx.organization.id,
       userId: ctx.user.id,
-      proposalId: parsed.data.proposalId,
+      existing,
     });
 
     revalidatePath("/", "layout");
     revalidatePath("/");
     revalidatePath("/calendar");
+    revalidatePath("/properties");
+    revalidatePath("/contacts");
+    revalidatePath("/chat");
+    revalidatePath("/pipeline");
     revalidatePath("/ai");
 
     return {

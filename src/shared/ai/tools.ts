@@ -1,0 +1,829 @@
+import { generateText, stepCountIs, tool } from "ai";
+import { z } from "zod";
+import { recordAuditLog } from "@/shared/audit";
+import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import type { AiActionProposalRow, NonNullJson } from "@/shared/db/types";
+import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  buildCalendarProposalReasoning,
+  getRouteContextLabel,
+  mapCalendarRowsToConflicts,
+  parseSchedulingPrompt,
+} from "@/features/ai-copilot/domain";
+import { getLlmConfigStatus, resolveLanguageModel } from "./provider";
+
+export interface CopilotTurnInput {
+  organizationId: string;
+  organizationName: string;
+  userId: string;
+  userName: string;
+  pathname: string;
+  prompt: string;
+}
+
+export interface CopilotTurnResult {
+  answer: string;
+  createdProposals: AiActionProposalRow[];
+  usedLlm: boolean;
+  provider: string;
+  model: string;
+}
+
+async function insertProposal(params: {
+  organizationId: string;
+  userId: string;
+  conversationId?: string | null;
+  actionType: string;
+  title: string;
+  reasoning: string;
+  payload: NonNullJson;
+  pathname: string;
+}): Promise<AiActionProposalRow> {
+  const supabase = await createServerSupabaseClient();
+
+  const { data: proposal, error } = await supabase
+    .from("ai_action_proposals")
+    .insert({
+      organization_id: params.organizationId,
+      requested_by_user_id: params.userId,
+      conversation_id: params.conversationId ?? null,
+      action_type: params.actionType,
+      title: params.title,
+      reasoning: params.reasoning,
+      payload: params.payload,
+      status: "pending",
+    })
+    .select("*")
+    .single();
+
+  if (error || !proposal) {
+    throw new Error(
+      `No se pudo crear la propuesta de IA: ${error?.message ?? "error"}`
+    );
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "ai_agent",
+      actorId: params.userId,
+      action: "ai_proposal.created",
+      entityType: "ai_action_proposal",
+      entityId: proposal.id,
+      metadata: {
+        action_type: proposal.action_type,
+        title: proposal.title,
+        pathname: params.pathname,
+      },
+    },
+    supabase
+  );
+
+  return proposal;
+}
+
+/**
+ * Construye las 6 herramientas oficiales de Gest AI estrictamente bajo RLS
+ * (filtradas por el `organizationId` de la sesión activa).
+ * Ninguna herramienta muta tablas de negocio directamente: toda escritura
+ * se registra en `ai_action_proposals` para confirmación humana explícita.
+ */
+function buildGestAiTools(params: {
+  organizationId: string;
+  userId: string;
+  pathname: string;
+  createdProposals: AiActionProposalRow[];
+}) {
+  return {
+    // TOOL 1: Consultar propiedades, contactos, contratos, cobranzas y equipo
+    queryCrmData: tool({
+      description:
+        "Consulta datos reales de la inmobiliaria (propiedades, contactos, oportunidades/embudo, contratos de alquiler, movimientos financieros o miembros del equipo) respetando RLS.",
+      inputSchema: z.object({
+        entity: z.enum([
+          "properties",
+          "contacts",
+          "deals",
+          "contracts",
+          "financial_entries",
+          "team",
+        ]),
+        search: z.string().optional(),
+        limit: z.number().int().min(1).max(20).optional().default(10),
+      }),
+      execute: async ({ entity, search, limit }) => {
+        const supabase = await createServerSupabaseClient();
+        const term = search?.trim().toLowerCase() ?? "";
+
+        if (entity === "properties") {
+          const { data } = await supabase
+            .from("properties")
+            .select(
+              "id, code, title, category, operation_type, status, price, currency, neighborhood, city"
+            )
+            .eq("organization_id", params.organizationId)
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .limit(30);
+          const rows = (data ?? []).filter(
+            (r) =>
+              !term ||
+              `${r.title} ${r.code ?? ""} ${r.neighborhood ?? ""} ${r.city ?? ""}`
+                .toLowerCase()
+                .includes(term)
+          );
+          return { count: rows.length, items: rows.slice(0, limit) };
+        }
+
+        if (entity === "contacts") {
+          const { data } = await supabase
+            .from("contacts")
+            .select(
+              "id, full_name, phone, email, contact_roles, source_channel, budget_min, budget_max, currency"
+            )
+            .eq("organization_id", params.organizationId)
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .limit(30);
+          const rows = (data ?? []).filter(
+            (r) =>
+              !term ||
+              `${r.full_name} ${r.phone ?? ""} ${r.email ?? ""}`
+                .toLowerCase()
+                .includes(term)
+          );
+          return { count: rows.length, items: rows.slice(0, limit) };
+        }
+
+        if (entity === "deals") {
+          const { data } = await supabase
+            .from("deals")
+            .select(
+              "id, title, stage, status, estimated_value, currency, assigned_to, next_step, last_status_note"
+            )
+            .eq("organization_id", params.organizationId)
+            .is("deleted_at", null)
+            .order("stage_changed_at", { ascending: false })
+            .limit(30);
+          const rows = (data ?? []).filter(
+            (r) =>
+              !term ||
+              `${r.title} ${r.stage} ${r.next_step ?? ""}`
+                .toLowerCase()
+                .includes(term)
+          );
+          return { count: rows.length, items: rows.slice(0, limit) };
+        }
+
+        if (entity === "contracts") {
+          const { data } = await supabase
+            .from("contracts")
+            .select(
+              "id, status, monthly_rent, currency, start_date, end_date, adjustment_index, next_adjustment_date, owner_commission_pct"
+            )
+            .eq("organization_id", params.organizationId)
+            .is("deleted_at", null)
+            .order("end_date", { ascending: true })
+            .limit(limit);
+          return { count: (data ?? []).length, items: data ?? [] };
+        }
+
+        if (entity === "financial_entries") {
+          const { data } = await supabase
+            .from("financial_entries")
+            .select(
+              "id, entry_type, direction, status, amount, net_amount, currency, period_month, description"
+            )
+            .eq("organization_id", params.organizationId)
+            .order("created_at", { ascending: false })
+            .limit(limit);
+          return { count: (data ?? []).length, items: data ?? [] };
+        }
+
+        // team
+        const { data } = await supabase
+          .from("organization_members")
+          .select(
+            "id, user_id, member_type, is_active, rating_avg, rating_count, users(full_name, email), roles(name)"
+          )
+          .eq("organization_id", params.organizationId)
+          .eq("is_active", true)
+          .limit(limit);
+        return { count: (data ?? []).length, items: data ?? [] };
+      },
+    }),
+
+    // TOOL 2: Resumir conversaciones e historial de un lead / oportunidad
+    summarizeLeadContext: tool({
+      description:
+        "Lee los mensajes recientes del Inbox Multicanal y el estado comercial de un contacto o conversación para generar un resumen ejecutivo o sugerencia de respuesta.",
+      inputSchema: z.object({
+        query: z.string().describe("Nombre del contacto o tema a buscar"),
+      }),
+      execute: async ({ query }) => {
+        const supabase = await createServerSupabaseClient();
+        const needle = query.trim().toLowerCase();
+
+        const { data: conversations } = await supabase
+          .from("conversations")
+          .select(
+            "id, channel, ai_mode, status, last_message_preview, last_message_at, contact_id, property_id, deal_id, contacts(full_name, phone, budget_min, budget_max, currency)"
+          )
+          .eq("organization_id", params.organizationId)
+          .order("last_message_at", { ascending: false, nullsFirst: false })
+          .limit(20);
+
+        const matched = (conversations ?? []).filter((c) => {
+          const contact = Array.isArray(c.contacts)
+            ? c.contacts[0]
+            : c.contacts;
+          const hay = `${contact?.full_name ?? ""} ${
+            c.last_message_preview ?? ""
+          }`.toLowerCase();
+          return !needle || hay.includes(needle);
+        });
+
+        const top = matched[0];
+        if (!top) {
+          return {
+            found: false,
+            message: "No se encontraron conversaciones que coincidan.",
+          };
+        }
+
+        const { data: msgs } = await supabase
+          .from("messages")
+          .select("direction, sender_type, sender_display_name, body, created_at")
+          .eq("organization_id", params.organizationId)
+          .eq("conversation_id", top.id)
+          .order("created_at", { ascending: false })
+          .limit(12);
+
+        return {
+          found: true,
+          conversation: top,
+          recentMessages: (msgs ?? []).reverse(),
+        };
+      },
+    }),
+
+    // TOOL 3: Verificar disponibilidad real en `calendar_events` y proponer visita
+    proposeCalendarEvent: tool({
+      description:
+        "Verifica disponibilidad real en el calendario y crea una PROPUESTA aprobable (`ai_action_proposals`) para agendar una visita, reunión o vencimiento con aviso automático 24h.",
+      inputSchema: z.object({
+        title: z.string().min(2),
+        description: z.string().optional().default(""),
+        eventType: z
+          .enum(["showing", "deadline", "meeting", "maintenance", "other"])
+          .default("showing"),
+        startAtIso: z
+          .string()
+          .describe("Fecha y hora de inicio en formato ISO 8601"),
+        endAtIso: z
+          .string()
+          .describe("Fecha y hora de fin en formato ISO 8601"),
+        dealId: z.string().uuid().optional(),
+        propertyId: z.string().uuid().optional(),
+        contactId: z.string().uuid().optional(),
+      }),
+      execute: async (input) => {
+        const supabase = await createServerSupabaseClient();
+        const { data: conflictRows } = await supabase
+          .from("calendar_events")
+          .select("id, title, start_at, end_at")
+          .eq("organization_id", params.organizationId)
+          .in("status", ["scheduled", "confirmed"])
+          .lt("start_at", input.endAtIso)
+          .gt("end_at", input.startAtIso);
+
+        const conflicts = mapCalendarRowsToConflicts(conflictRows ?? []);
+        const reasoning = buildCalendarProposalReasoning({
+          startAtIso: input.startAtIso,
+          endAtIso: input.endAtIso,
+          conflicts,
+          pathname: params.pathname,
+        });
+
+        const proposal = await insertProposal({
+          organizationId: params.organizationId,
+          userId: params.userId,
+          actionType: "create_calendar_event",
+          title: input.title,
+          reasoning,
+          pathname: params.pathname,
+          payload: {
+            kind: "create_calendar_event",
+            title: input.title,
+            description: input.description,
+            event_type: input.eventType,
+            start_at: input.startAtIso,
+            end_at: input.endAtIso,
+            reminder_24h_enabled: true,
+            deal_id: input.dealId ?? null,
+            property_id: input.propertyId ?? null,
+            contact_id: input.contactId ?? null,
+            context_pathname: params.pathname,
+            conflicts: conflicts.map((c) => ({
+              id: c.id,
+              title: c.title,
+              start_at: c.start_at,
+              end_at: c.end_at,
+            })),
+          },
+        });
+
+        params.createdProposals.push(proposal);
+        return {
+          proposalId: proposal.id,
+          conflictsCount: conflicts.length,
+          status: "pending_human_approval",
+        };
+      },
+    }),
+
+    // TOOL 4: Proponer tarea (`tasks`) o ítem en Cronograma diario (`daily_schedule_items`)
+    proposeTaskOrSchedule: tool({
+      description:
+        "Crea una PROPUESTA aprobable para añadir una tarea pendiente con prioridad o una actividad al Cronograma diario de hoy.",
+      inputSchema: z.object({
+        target: z.enum(["task", "daily_schedule"]),
+        title: z.string().min(2),
+        description: z.string().optional().default(""),
+        priority: z
+          .enum(["urgent", "high", "medium", "low"])
+          .optional()
+          .default("medium"),
+        scheduledTimeHHMM: z
+          .string()
+          .regex(/^([01]\d|2[0-3]):([0-5]\d)$/)
+          .optional(),
+      }),
+      execute: async (input) => {
+        if (input.target === "task") {
+          const proposal = await insertProposal({
+            organizationId: params.organizationId,
+            userId: params.userId,
+            actionType: "create_task",
+            title: input.title,
+            reasoning: `Propongo crear la tarea "${input.title}" con prioridad ${input.priority}. Requiere tu confirmación antes de guardarse.`,
+            pathname: params.pathname,
+            payload: {
+              kind: "create_task",
+              title: input.title,
+              description: input.description,
+              priority: input.priority,
+              context_pathname: params.pathname,
+            },
+          });
+          params.createdProposals.push(proposal);
+          return { proposalId: proposal.id, status: "pending_human_approval" };
+        }
+
+        const today = getTodayIsoDate();
+        const proposal = await insertProposal({
+          organizationId: params.organizationId,
+          userId: params.userId,
+          actionType: "add_daily_schedule_item",
+          title: input.title,
+          reasoning: `Propongo sumar "${input.title}" al Cronograma diario de hoy (${today}) con etiqueta IA.`,
+          pathname: params.pathname,
+          payload: {
+            kind: "add_daily_schedule_item",
+            title: input.title,
+            scheduled_date: today,
+            scheduled_time: input.scheduledTimeHHMM
+              ? `${input.scheduledTimeHHMM}:00`
+              : null,
+            source: "ai",
+            context_pathname: params.pathname,
+          },
+        });
+        params.createdProposals.push(proposal);
+        return { proposalId: proposal.id, status: "pending_human_approval" };
+      },
+    }),
+
+    // TOOL 5: Asistir en alta guiada de propiedad o contacto (vía propuesta aprobable)
+    proposeCrmRecord: tool({
+      description:
+        "Propone el alta guiada de una nueva propiedad o un nuevo contacto en el CRM. Siempre crea una propuesta aprobable antes de persistir.",
+      inputSchema: z.object({
+        recordType: z.enum(["property", "contact"]),
+        titleOrName: z.string().min(2),
+        operationType: z.enum(["sale", "rent"]).optional().default("sale"),
+        price: z.number().nonnegative().optional(),
+        currency: z.enum(["USD", "ARS"]).optional().default("USD"),
+        neighborhood: z.string().optional(),
+        phone: z.string().optional(),
+        email: z.string().optional(),
+        contactRoles: z
+          .array(
+            z.enum(["lead", "tenant", "owner", "buyer", "provider", "other"])
+          )
+          .optional()
+          .default(["lead"]),
+        notes: z.string().optional(),
+      }),
+      execute: async (input) => {
+        if (input.recordType === "property") {
+          const proposal = await insertProposal({
+            organizationId: params.organizationId,
+            userId: params.userId,
+            actionType: "create_property",
+            title: `Alta de propiedad: ${input.titleOrName}`,
+            reasoning: `Propongo cargar la propiedad "${input.titleOrName}" (${input.operationType === "rent" ? "Alquiler" : "Venta"}${input.price ? `, ${input.currency} ${input.price}` : ""}). Confirma para guardarla en Mis propiedades.`,
+            pathname: params.pathname,
+            payload: {
+              kind: "create_property",
+              title: input.titleOrName,
+              operation_type: input.operationType,
+              status: "available",
+              price: input.price ?? null,
+              currency: input.currency,
+              neighborhood: input.neighborhood ?? null,
+              description: input.notes ?? null,
+              context_pathname: params.pathname,
+            },
+          });
+          params.createdProposals.push(proposal);
+          return { proposalId: proposal.id, status: "pending_human_approval" };
+        }
+
+        const proposal = await insertProposal({
+          organizationId: params.organizationId,
+          userId: params.userId,
+          actionType: "create_contact",
+          title: `Alta de contacto: ${input.titleOrName}`,
+          reasoning: `Propongo registrar al contacto "${input.titleOrName}" con rol(es) ${input.contactRoles.join(", ")}. Confirma para guardarlo en Contactos.`,
+          pathname: params.pathname,
+          payload: {
+            kind: "create_contact",
+            full_name: input.titleOrName,
+            phone: input.phone ?? null,
+            email: input.email ?? null,
+            contact_roles: input.contactRoles,
+            currency: input.currency,
+            notes: input.notes ?? null,
+            context_pathname: params.pathname,
+          },
+        });
+        params.createdProposals.push(proposal);
+        return { proposalId: proposal.id, status: "pending_human_approval" };
+      },
+    }),
+
+    // TOOL 6: Proponer activación de Human Takeover en una conversación
+    proposeHumanTakeover: tool({
+      description:
+        "Propone pausar el modo automático de IA y activar Human Takeover en una conversación del Inbox cuando el cliente requiere atención humana directa.",
+      inputSchema: z.object({
+        conversationId: z.string().uuid(),
+        reason: z.string().min(3),
+      }),
+      execute: async ({ conversationId, reason }) => {
+        const proposal = await insertProposal({
+          organizationId: params.organizationId,
+          userId: params.userId,
+          conversationId,
+          actionType: "enable_human_takeover",
+          title: "Activar Human Takeover en conversación",
+          reasoning: `Motivo: ${reason}. Al aprobar, Gest AI pausará respuestas automáticas en este hilo para atención humana directa.`,
+          pathname: params.pathname,
+          payload: {
+            kind: "enable_human_takeover",
+            conversation_id: conversationId,
+            reason,
+            context_pathname: params.pathname,
+          },
+        });
+        params.createdProposals.push(proposal);
+        return { proposalId: proposal.id, status: "pending_human_approval" };
+      },
+    }),
+  };
+}
+
+/**
+ * Fallback honesto cuando `LLM_API_KEY` no está configurada:
+ * Ejecuta consultas reales de lectura en Supabase bajo RLS y crea propuestas reales
+ * en `ai_action_proposals` para intenciones detectables de agenda, tareas o altas.
+ */
+async function runDeterministicRlsFallback(
+  input: CopilotTurnInput,
+  config: { provider: string; model: string }
+): Promise<CopilotTurnResult> {
+  const supabase = await createServerSupabaseClient();
+  const lower = input.prompt.toLowerCase();
+  const createdProposals: AiActionProposalRow[] = [];
+
+  // Consultas de lectura directa (propiedades, embudo, alquileres, equipo, chat)
+  const isReadOnlyQuestion =
+    /cuant|cuánt|resum|analiz|disponib|cartera|propiedad|contrato|embudo|alquiler|equipo|chat|quién|quien|cuál|cual/.test(
+      lower
+    ) && !/agend|program|sumar al cronograma|crear tarea|nueva tarea/.test(lower);
+
+  if (isReadOnlyQuestion) {
+    const [propsRes, dealsRes, contractsRes, membersRes, convsRes] =
+      await Promise.all([
+        supabase
+          .from("properties")
+          .select("id, category", { count: "exact" })
+          .eq("organization_id", input.organizationId)
+          .is("deleted_at", null),
+        supabase
+          .from("deals")
+          .select("id, stage, assigned_to")
+          .eq("organization_id", input.organizationId)
+          .is("deleted_at", null),
+        supabase
+          .from("contracts")
+          .select("id, status, monthly_rent, currency")
+          .eq("organization_id", input.organizationId)
+          .is("deleted_at", null),
+        supabase
+          .from("organization_members")
+          .select("id, rating_avg, users(full_name)")
+          .eq("organization_id", input.organizationId)
+          .eq("is_active", true),
+        supabase
+          .from("conversations")
+          .select("id, ai_mode, unread_count")
+          .eq("organization_id", input.organizationId)
+          .eq("status", "open"),
+      ]);
+
+    const deals = dealsRes.data ?? [];
+    const unassignedDeals = deals.filter((d) => !d.assigned_to).length;
+    const activeContracts = (contractsRes.data ?? []).filter(
+      (c) => c.status === "active" || c.status === "expiring"
+    );
+    const openConvs = convsRes.data ?? [];
+
+    const summary = [
+      `Resumen real de ${input.organizationName} (desde ${getRouteContextLabel(input.pathname)}):`,
+      `• Propiedades activas: ${propsRes.count ?? 0}`,
+      `• Oportunidades en embudo: ${deals.length} (${unassignedDeals} sin asignar)`,
+      `• Contratos de alquiler vigentes: ${activeContracts.length}`,
+      `• Miembros activos del equipo: ${(membersRes.data ?? []).length}`,
+      `• Conversaciones abiertas en Inbox: ${openConvs.length}`,
+      ``,
+      `Nota: LLM_API_KEY no está configurada aún en servidor (${config.provider}/${config.model}). Configúrala en .env.local para respuestas conversacionales abiertas con las 6 tools.`,
+    ].join("\n");
+
+    return {
+      answer: summary,
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  // Crear tarea explícita
+  if (/crear tarea|nueva tarea|asignar tarea|recordarme/.test(lower)) {
+    const cleanTitle = input.prompt
+      .replace(/^(crear tarea|nueva tarea|asignar tarea|recordarme)\s*:?\s*/i, "")
+      .trim();
+    const priority = /urgente/.test(lower)
+      ? "urgent"
+      : /alta|importante/.test(lower)
+        ? "high"
+        : "medium";
+    const proposal = await insertProposal({
+      organizationId: input.organizationId,
+      userId: input.userId,
+      actionType: "create_task",
+      title: cleanTitle || input.prompt.slice(0, 90),
+      reasoning: `Propuesta creada en modo local (sin LLM_API_KEY). Al aprobar se creará la tarea con prioridad "${priority}".`,
+      pathname: input.pathname,
+      payload: {
+        kind: "create_task",
+        title: cleanTitle || input.prompt.slice(0, 90),
+        description: `Solicitado desde ${getRouteContextLabel(input.pathname)}`,
+        priority,
+        context_pathname: input.pathname,
+      },
+    });
+    createdProposals.push(proposal);
+    return {
+      answer: `${proposal.reasoning} (Configura LLM_API_KEY para activar ${config.provider}/${config.model}).`,
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  // Alta guiada de propiedad o contacto
+  if (/nueva propiedad|cargar propiedad|alta de propiedad|registrar propiedad/.test(lower)) {
+    const title = input.prompt
+      .replace(/.*?(propiedad)\s*:?\s*/i, "")
+      .trim() || "Nueva propiedad asistida";
+    const operationType = /alquil/.test(lower) ? "rent" : "sale";
+    const proposal = await insertProposal({
+      organizationId: input.organizationId,
+      userId: input.userId,
+      actionType: "create_property",
+      title: `Alta de propiedad: ${title.slice(0, 80)}`,
+      reasoning:
+        "Propuesta de alta guiada lista para revisión humana. Al aprobar se creará en Mis propiedades.",
+      pathname: input.pathname,
+      payload: {
+        kind: "create_property",
+        title: title.slice(0, 120),
+        operation_type: operationType,
+        status: "available",
+        price: null,
+        currency: "USD",
+        neighborhood: null,
+        description: input.prompt,
+        context_pathname: input.pathname,
+      },
+    });
+    createdProposals.push(proposal);
+    return {
+      answer: proposal.reasoning ?? "Propuesta de propiedad creada.",
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  if (/nuevo contacto|registrar contacto|alta de contacto/.test(lower)) {
+    const name =
+      input.prompt.replace(/.*?(contacto)\s*:?\s*/i, "").trim() ||
+      "Nuevo contacto";
+    const proposal = await insertProposal({
+      organizationId: input.organizationId,
+      userId: input.userId,
+      actionType: "create_contact",
+      title: `Alta de contacto: ${name.slice(0, 80)}`,
+      reasoning:
+        "Propuesta de alta guiada lista para revisión humana. Al aprobar se creará en Contactos.",
+      pathname: input.pathname,
+      payload: {
+        kind: "create_contact",
+        full_name: name.slice(0, 120),
+        phone: null,
+        email: null,
+        contact_roles: ["lead"],
+        currency: "USD",
+        notes: input.prompt,
+        context_pathname: input.pathname,
+      },
+    });
+    createdProposals.push(proposal);
+    return {
+      answer: proposal.reasoning ?? "Propuesta de contacto creada.",
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  // Por defecto: agenda / cronograma diario con verificación real de choques
+  const intent = parseSchedulingPrompt(input.prompt, input.pathname);
+  if (intent.actionType === "add_daily_schedule_item") {
+    const proposal = await insertProposal({
+      organizationId: input.organizationId,
+      userId: input.userId,
+      actionType: "add_daily_schedule_item",
+      title: intent.title,
+      reasoning: `Propongo sumar esta actividad al cronograma diario de hoy (${intent.scheduledDate}) con etiqueta IA. Requiere tu aprobación.`,
+      pathname: input.pathname,
+      payload: {
+        kind: "add_daily_schedule_item",
+        title: intent.title,
+        scheduled_date: intent.scheduledDate,
+        scheduled_time: intent.scheduledTime,
+        source: "ai",
+        context_pathname: input.pathname,
+      },
+    });
+    createdProposals.push(proposal);
+    return {
+      answer: proposal.reasoning ?? "Propuesta de cronograma creada.",
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  const startAtIso = intent.startAt.toISOString();
+  const endAtIso = intent.endAt.toISOString();
+  const { data: conflictRows } = await supabase
+    .from("calendar_events")
+    .select("id, title, start_at, end_at")
+    .eq("organization_id", input.organizationId)
+    .in("status", ["scheduled", "confirmed"])
+    .lt("start_at", endAtIso)
+    .gt("end_at", startAtIso);
+  const conflicts = mapCalendarRowsToConflicts(conflictRows ?? []);
+
+  const reasoning = buildCalendarProposalReasoning({
+    startAtIso,
+    endAtIso,
+    conflicts,
+    pathname: input.pathname,
+  });
+
+  const proposal = await insertProposal({
+    organizationId: input.organizationId,
+    userId: input.userId,
+    actionType: "create_calendar_event",
+    title: intent.title,
+    reasoning,
+    pathname: input.pathname,
+    payload: {
+      kind: "create_calendar_event",
+      title: intent.title,
+      description: intent.description,
+      event_type: intent.eventType,
+      start_at: startAtIso,
+      end_at: endAtIso,
+      reminder_24h_enabled: true,
+      context_pathname: input.pathname,
+      conflicts: conflicts.map((c) => ({
+        id: c.id,
+        title: c.title,
+        start_at: c.start_at,
+        end_at: c.end_at,
+      })),
+    },
+  });
+
+  createdProposals.push(proposal);
+  return {
+    answer: `${reasoning}\n\n(Modo local activo porque LLM_API_KEY aún no está configurada.)`,
+    createdProposals,
+    usedLlm: false,
+    provider: config.provider,
+    model: config.model,
+  };
+}
+
+export async function runGestAiCopilotTurn(
+  input: CopilotTurnInput
+): Promise<CopilotTurnResult> {
+  const config = getLlmConfigStatus();
+  const resolved = resolveLanguageModel();
+
+  if (!resolved) {
+    return runDeterministicRlsFallback(input, config);
+  }
+
+  const createdProposals: AiActionProposalRow[] = [];
+  const tools = buildGestAiTools({
+    organizationId: input.organizationId,
+    userId: input.userId,
+    pathname: input.pathname,
+    createdProposals,
+  });
+
+  const nowIso = new Date().toISOString();
+  const systemPrompt = [
+    `Eres Gest AI, copiloto interno y mano derecha del broker de "${input.organizationName}".`,
+    `Usuario actual: ${input.userName}. Pantalla activa: ${getRouteContextLabel(input.pathname)} (${input.pathname}).`,
+    `Fecha y hora actual (ISO): ${nowIso}.`,
+    `Idioma: español claro, cercano y profesional.`,
+    `REGLAS CRÍTICAS:`,
+    `1. Nunca inventes datos ni cifras: usa siempre tus herramientas (queryCrmData, summarizeLeadContext) para consultar PostgreSQL real.`,
+    `2. Nunca prometas que ya guardaste una visita, tarea, propiedad o contacto directamente: toda escritura pasa por una propuesta aprobable (` +
+      `proposeCalendarEvent, proposeTaskOrSchedule, proposeCrmRecord, proposeHumanTakeover) que el usuario confirma con un clic.`,
+    `3. Responde de forma concisa y accionable.`,
+  ].join("\n");
+
+  try {
+    const result = await generateText({
+      model: resolved.model,
+      system: systemPrompt,
+      prompt: input.prompt,
+      tools,
+      stopWhen: stepCountIs(5),
+    });
+
+    return {
+      answer:
+        result.text.trim() ||
+        (createdProposals.length > 0
+          ? "Listo, generé la propuesta correspondiente para tu confirmación."
+          : "Consulta procesada."),
+      createdProposals,
+      usedLlm: true,
+      provider: resolved.provider,
+      model: resolved.modelId,
+    };
+  } catch (error) {
+    const fallback = await runDeterministicRlsFallback(input, config);
+    const reason =
+      error instanceof Error ? error.message : "Error al contactar el proveedor LLM";
+    return {
+      ...fallback,
+      answer: `${fallback.answer}\n\n[Fallback automático tras error del proveedor LLM: ${reason.slice(0, 180)}]`,
+    };
+  }
+}

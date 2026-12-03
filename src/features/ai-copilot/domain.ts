@@ -2,7 +2,11 @@ import type {
   AiActionProposalRow,
   CalendarEventRow,
   CalendarEventType,
+  ContactRole,
+  Currency,
   Json,
+  PropertyOperationType,
+  TaskPriority,
 } from "@/shared/db/types";
 import { formatDateTimeEs, getTodayIsoDate } from "@/shared/lib/format";
 
@@ -21,6 +25,9 @@ export interface CalendarEventProposalPayload {
   start_at: string;
   end_at: string;
   reminder_24h_enabled: boolean;
+  deal_id?: string | null;
+  property_id?: string | null;
+  contact_id?: string | null;
   context_pathname: string;
   conflicts: ConflictSummary[];
   created_event_id?: string;
@@ -36,9 +43,63 @@ export interface DailyScheduleProposalPayload {
   created_item_id?: string;
 }
 
+export interface CreateTaskProposalPayload {
+  kind: "create_task";
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  context_pathname: string;
+  created_task_id?: string;
+}
+
+export interface CreatePropertyProposalPayload {
+  kind: "create_property";
+  title: string;
+  operation_type: PropertyOperationType;
+  status: "available";
+  price: number | null;
+  currency: Currency;
+  neighborhood: string | null;
+  description: string | null;
+  context_pathname: string;
+  created_property_id?: string;
+}
+
+export interface CreateContactProposalPayload {
+  kind: "create_contact";
+  full_name: string;
+  phone: string | null;
+  email: string | null;
+  contact_roles: ContactRole[];
+  currency: Currency;
+  notes: string | null;
+  context_pathname: string;
+  created_contact_id?: string;
+}
+
+export interface EnableHumanTakeoverProposalPayload {
+  kind: "enable_human_takeover";
+  conversation_id: string;
+  reason: string;
+  context_pathname: string;
+}
+
 export type AiProposalPayload =
   | CalendarEventProposalPayload
-  | DailyScheduleProposalPayload;
+  | DailyScheduleProposalPayload
+  | CreateTaskProposalPayload
+  | CreatePropertyProposalPayload
+  | CreateContactProposalPayload
+  | EnableHumanTakeoverProposalPayload;
+
+export const PROPOSAL_ACTION_LABELS: Record<string, string> = {
+  create_calendar_event: "Evento de calendario",
+  add_daily_schedule_item: "Cronograma diario IA",
+  create_task: "Nueva tarea pendiente",
+  create_property: "Alta de propiedad",
+  create_contact: "Alta de contacto",
+  enable_human_takeover: "Activar Human Takeover",
+};
 
 export interface ParsedProposalIntent {
   actionType: "create_calendar_event" | "add_daily_schedule_item";
@@ -92,7 +153,10 @@ function resolveTargetDate(lowerPrompt: string, now: Date): Date {
   const base = new Date(now);
   base.setSeconds(0, 0);
 
-  if (lowerPrompt.includes("pasado mañana") || lowerPrompt.includes("pasado manana")) {
+  if (
+    lowerPrompt.includes("pasado mañana") ||
+    lowerPrompt.includes("pasado manana")
+  ) {
     base.setDate(base.getDate() + 2);
     return base;
   }
@@ -129,7 +193,6 @@ function resolveTargetDate(lowerPrompt: string, now: Date): Date {
     }
   }
 
-  // Por defecto: mañana para eventos de agenda
   base.setDate(base.getDate() + 1);
   return base;
 }
@@ -147,7 +210,9 @@ function resolveTime(
     };
   }
 
-  const spoken = lowerPrompt.match(/\b(?:a las\s+|las\s+)?([01]?\d|2[0-3])\s*(?:hs|h|horas)\b/);
+  const spoken = lowerPrompt.match(
+    /\b(?:a las\s+|las\s+)?([01]?\d|2[0-3])\s*(?:hs|h|horas)\b/
+  );
   if (spoken) {
     return {
       hour: Number(spoken[1]),
@@ -191,10 +256,18 @@ function inferEventType(lowerPrompt: string): CalendarEventType {
   ) {
     return "showing";
   }
-  if (/vencimiento|firma|cierre|contrato|escritura|reserva|entrega/.test(lowerPrompt)) {
+  if (
+    /vencimiento|firma|cierre|contrato|escritura|reserva|entrega/.test(
+      lowerPrompt
+    )
+  ) {
     return "deadline";
   }
-  if (/reunion|reunión|llamada|call|meet|propietario|inquilino|cliente/.test(lowerPrompt)) {
+  if (
+    /reunion|reunión|llamada|call|meet|propietario|inquilino|cliente/.test(
+      lowerPrompt
+    )
+  ) {
     return "meeting";
   }
   return "other";
@@ -210,7 +283,9 @@ function cleanPromptTitle(prompt: string): string {
 
   const normalized = trimmed || prompt.trim();
   const capitalized = normalized.charAt(0).toUpperCase() + normalized.slice(1);
-  return capitalized.length > 96 ? `${capitalized.slice(0, 93)}...` : capitalized;
+  return capitalized.length > 96
+    ? `${capitalized.slice(0, 93)}...`
+    : capitalized;
 }
 
 export function parseSchedulingPrompt(
@@ -226,7 +301,10 @@ export function parseSchedulingPrompt(
   const title = cleanPromptTitle(prompt);
 
   if (isDailyScheduleIntent) {
-    const time = resolveTime(lower, Math.min(Math.max(now.getHours() + 1, 9), 19));
+    const time = resolveTime(
+      lower,
+      Math.min(Math.max(now.getHours() + 1, 9), 19)
+    );
     const scheduledTime = `${String(time.hour).padStart(2, "0")}:${String(
       time.minute
     ).padStart(2, "0")}:00`;
@@ -288,7 +366,11 @@ export function buildCalendarProposalReasoning(params: {
 export function extractProposalPayload(
   proposal: AiActionProposalRow
 ): AiProposalPayload | null {
-  if (!proposal.payload || typeof proposal.payload !== "object" || Array.isArray(proposal.payload)) {
+  if (
+    !proposal.payload ||
+    typeof proposal.payload !== "object" ||
+    Array.isArray(proposal.payload)
+  ) {
     return null;
   }
 
@@ -325,11 +407,16 @@ export function extractProposalPayload(
         typeof raw.reminder_24h_enabled === "boolean"
           ? raw.reminder_24h_enabled
           : true,
+      deal_id: typeof raw.deal_id === "string" ? raw.deal_id : null,
+      property_id: typeof raw.property_id === "string" ? raw.property_id : null,
+      contact_id: typeof raw.contact_id === "string" ? raw.contact_id : null,
       context_pathname:
         typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
       conflicts,
       created_event_id:
-        typeof raw.created_event_id === "string" ? raw.created_event_id : undefined,
+        typeof raw.created_event_id === "string"
+          ? raw.created_event_id
+          : undefined,
     };
   }
 
@@ -347,7 +434,89 @@ export function extractProposalPayload(
       context_pathname:
         typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
       created_item_id:
-        typeof raw.created_item_id === "string" ? raw.created_item_id : undefined,
+        typeof raw.created_item_id === "string"
+          ? raw.created_item_id
+          : undefined,
+    };
+  }
+
+  if (proposal.action_type === "create_task") {
+    const p = raw.priority;
+    const priority: TaskPriority =
+      p === "urgent" || p === "high" || p === "medium" || p === "low"
+        ? p
+        : "medium";
+    return {
+      kind: "create_task",
+      title: typeof raw.title === "string" ? raw.title : proposal.title,
+      description: typeof raw.description === "string" ? raw.description : "",
+      priority,
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
+      created_task_id:
+        typeof raw.created_task_id === "string"
+          ? raw.created_task_id
+          : undefined,
+    };
+  }
+
+  if (proposal.action_type === "create_property") {
+    return {
+      kind: "create_property",
+      title: typeof raw.title === "string" ? raw.title : proposal.title,
+      operation_type: raw.operation_type === "rent" ? "rent" : "sale",
+      status: "available",
+      price: typeof raw.price === "number" ? raw.price : null,
+      currency: raw.currency === "ARS" ? "ARS" : "USD",
+      neighborhood:
+        typeof raw.neighborhood === "string" ? raw.neighborhood : null,
+      description: typeof raw.description === "string" ? raw.description : null,
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
+      created_property_id:
+        typeof raw.created_property_id === "string"
+          ? raw.created_property_id
+          : undefined,
+    };
+  }
+
+  if (proposal.action_type === "create_contact") {
+    const rawRoles = Array.isArray(raw.contact_roles)
+      ? raw.contact_roles.filter((r): r is ContactRole => typeof r === "string")
+      : (["lead"] as ContactRole[]);
+    return {
+      kind: "create_contact",
+      full_name:
+        typeof raw.full_name === "string" ? raw.full_name : proposal.title,
+      phone: typeof raw.phone === "string" ? raw.phone : null,
+      email: typeof raw.email === "string" ? raw.email : null,
+      contact_roles: rawRoles.length > 0 ? rawRoles : ["lead"],
+      currency: raw.currency === "ARS" ? "ARS" : "USD",
+      notes: typeof raw.notes === "string" ? raw.notes : null,
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
+      created_contact_id:
+        typeof raw.created_contact_id === "string"
+          ? raw.created_contact_id
+          : undefined,
+    };
+  }
+
+  if (proposal.action_type === "enable_human_takeover") {
+    const convId =
+      typeof raw.conversation_id === "string"
+        ? raw.conversation_id
+        : proposal.conversation_id;
+    if (!convId) return null;
+    return {
+      kind: "enable_human_takeover",
+      conversation_id: convId,
+      reason:
+        typeof raw.reason === "string"
+          ? raw.reason
+          : "Atención humana solicitada",
+      context_pathname:
+        typeof raw.context_pathname === "string" ? raw.context_pathname : "/",
     };
   }
 

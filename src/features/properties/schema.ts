@@ -1,0 +1,97 @@
+import { z } from "zod";
+
+const propertyBaseSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(3, "Ingresa un título de al menos 3 caracteres.")
+    .max(160, "El título es demasiado largo."),
+  code: z.string().trim().max(40).optional().or(z.literal("")),
+  description: z.string().trim().max(2000).optional().or(z.literal("")),
+  propertyType: z.enum([
+    "apartment",
+    "house",
+    "ph",
+    "commercial",
+    "office",
+    "land",
+    "other",
+  ]),
+  operationType: z.enum(["sale", "rent"]),
+  status: z.enum([
+    "available",
+    "reserved",
+    "rented",
+    "sold",
+    "purchased",
+    "maintenance",
+    "inactive",
+  ]),
+  ownerContactId: z.string().uuid().nullable().optional().or(z.literal("")),
+  assignedAgentId: z.string().uuid().nullable().optional().or(z.literal("")),
+  addressLine: z.string().trim().max(200).optional().or(z.literal("")),
+  neighborhood: z.string().trim().max(100).optional().or(z.literal("")),
+  city: z.string().trim().max(100).optional().or(z.literal("")),
+  stateProvince: z.string().trim().max(100).optional().or(z.literal("")),
+  country: z.enum(["AR", "US"]).default("AR"),
+  price: z.number().min(0, "El precio no puede ser negativo.").nullable().optional(),
+  expensesAmount: z
+    .number()
+    .min(0, "Las expensas no pueden ser negativas.")
+    .nullable()
+    .optional(),
+  currency: z.enum(["USD", "ARS"]).default("USD"),
+  rooms: z.number().int().min(0).max(99).nullable().optional(),
+  bedrooms: z.number().int().min(0).max(99).nullable().optional(),
+  bathrooms: z.number().int().min(0).max(99).nullable().optional(),
+  totalArea: z.number().min(0).nullable().optional(),
+  coveredArea: z.number().min(0).nullable().optional(),
+  areaUnit: z.enum(["m2", "sqft"]).default("m2"),
+});
+
+function validateOperationStatusCoherence(
+  data: { operationType: "sale" | "rent"; status: string },
+  ctx: z.RefinementCtx
+) {
+  if (data.operationType === "sale" && data.status === "rented") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["status"],
+      message:
+        "Una propiedad en operación de venta no puede tener estado 'Alquilada'. Cambia la operación a Alquiler.",
+    });
+  }
+  if (
+    data.operationType === "rent" &&
+    (data.status === "sold" || data.status === "purchased")
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["status"],
+      message:
+        "Una propiedad en operación de alquiler no puede tener estado 'Vendida/Comprada'. Cambia la operación a Venta.",
+    });
+  }
+}
+
+export const createPropertySchema = propertyBaseSchema.superRefine(
+  validateOperationStatusCoherence
+);
+
+export const updatePropertySchema = propertyBaseSchema
+  .extend({
+    propertyId: z.string().uuid("Identificador de propiedad inválido."),
+  })
+  .superRefine(validateOperationStatusCoherence);
+
+export const propertyIdSchema = z.object({
+  propertyId: z.string().uuid("Identificador de propiedad inválido."),
+});
+
+export const propertyMediaIdSchema = z.object({
+  mediaId: z.string().uuid("Identificador de archivo inválido."),
+  propertyId: z.string().uuid("Identificador de propiedad inválido."),
+});
+
+export type CreatePropertyInput = z.infer<typeof createPropertySchema>;
+export type UpdatePropertyInput = z.infer<typeof updatePropertySchema>;

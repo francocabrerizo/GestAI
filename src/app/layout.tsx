@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/layout/ThemeProvider";
 import "./globals.css";
@@ -16,7 +16,27 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "GestAI — CRM Inmobiliario Operativo",
   description:
-    "Plataforma inteligente de gestión inmobiliaria multi-tenant con operación diaria reactiva y copiloto de IA.",
+    "Plataforma inteligente de gestión inmobiliaria multi-tenant con operación diaria reactiva, Inbox multicanal y copiloto Gest AI.",
+  applicationName: "GestAI",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "GestAI",
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    icon: "/icons/icon-192.svg",
+    apple: "/icons/icon-192.svg",
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#090A0A" },
+    { media: "(prefers-color-scheme: light)", color: "#F7F9F8" },
+  ],
+  width: "device-width",
+  initialScale: 1,
 };
 
 const themeInitScript = `

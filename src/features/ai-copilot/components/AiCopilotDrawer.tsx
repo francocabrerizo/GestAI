@@ -5,20 +5,28 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Bell,
+  Building2,
   Calendar,
   Check,
   CheckCircle2,
+  CheckSquare,
   Clock,
   Compass,
+  Hand,
   Loader2,
   Send,
   Sparkles,
+  UserPlus,
   X,
   XCircle,
 } from "lucide-react";
 import type { AiActionProposalRow } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
-import { formatDateTimeEs, formatTimeShort } from "@/shared/lib/format";
+import {
+  formatDateTimeEs,
+  formatMoney,
+  formatTimeShort,
+} from "@/shared/lib/format";
 import {
   approveAiProposalAction,
   createAiProposalAction,
@@ -27,11 +35,14 @@ import {
 import {
   extractProposalPayload,
   getRouteContextLabel,
+  PROPOSAL_ACTION_LABELS,
 } from "../domain";
 
 interface AiCopilotDrawerProps {
   open: boolean;
   onClose: () => void;
+  prefillPrompt?: string | null;
+  onConsumePrefill?: () => void;
   initialProposals: AiActionProposalRow[];
   organizationName: string;
   canUseAi: boolean;
@@ -49,22 +60,28 @@ type ProposalOptimisticAction =
 
 const QUICK_PROMPTS = [
   {
+    label: "Resumen real del CRM",
+    prompt: "Dame un resumen real de mis propiedades, embudo sin asignar y contratos vigentes",
+  },
+  {
     label: "Agendar visita mañana 11:00",
     prompt: "Agendar visita Depto Palermo mañana a las 11:00",
   },
   {
-    label: "Probar choque mañana 11:30",
-    prompt: "Agendar reunión con propietario mañana a las 11:30",
+    label: "Sumar tarea al cronograma",
+    prompt: "Sumar al cronograma de hoy seguimiento de firma a las 17:00",
   },
   {
-    label: "Sumar tarea IA al cronograma de hoy",
-    prompt: "Sumar al cronograma de hoy seguimiento de firma a las 17:00",
+    label: "Crear tarea urgente",
+    prompt: "Crear tarea urgente: revisar vencimientos de contratos del mes",
   },
 ];
 
 export function AiCopilotDrawer({
   open,
   onClose,
+  prefillPrompt,
+  onConsumePrefill,
   initialProposals,
   organizationName,
   canUseAi,
@@ -89,6 +106,7 @@ export function AiCopilotDrawer({
   );
 
   const [prompt, setPrompt] = useState("");
+  const displayedPrompt = prefillPrompt && !prompt ? prefillPrompt : prompt;
   const [notices, setNotices] = useState<ChatNotice[]>([]);
   const [isSubmitting, startSubmitTransition] = useTransition();
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -127,7 +145,7 @@ export function AiCopilotDrawer({
         pathname,
       });
 
-      if (!result.ok || !result.proposal) {
+      if (!result.ok) {
         setNotices((prev) => [
           ...prev,
           {
@@ -139,7 +157,10 @@ export function AiCopilotDrawer({
         return;
       }
 
-      applyProposalUpdate({ type: "prepend", proposal: result.proposal });
+      for (const created of result.proposals ?? []) {
+        applyProposalUpdate({ type: "prepend", proposal: created });
+      }
+
       setNotices((prev) => [
         ...prev,
         {
@@ -147,10 +168,13 @@ export function AiCopilotDrawer({
           role: "assistant",
           text:
             result.message ??
-            "Generé una propuesta real en base de datos lista para tu confirmación.",
+            "Consulta procesada sobre datos reales de tu organización.",
         },
       ]);
-      router.refresh();
+
+      if ((result.proposals?.length ?? 0) > 0) {
+        router.refresh();
+      }
     });
   }
 
@@ -223,17 +247,17 @@ export function AiCopilotDrawer({
 
   return (
     <>
-      {/* Backdrop */}
       <div
         onClick={onClose}
         aria-hidden="true"
         className={cn(
           "fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] transition-opacity duration-200",
-          open ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+          open
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0"
         )}
       />
 
-      {/* Slide-over drawer */}
       <aside
         role="dialog"
         aria-modal="true"
@@ -256,7 +280,7 @@ export function AiCopilotDrawer({
                   Gest AI
                 </h2>
                 <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400">
-                  Confirmación humana
+                  6 Tools RLS
                 </span>
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -291,10 +315,10 @@ export function AiCopilotDrawer({
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-          {/* Quick test actions */}
+          {/* Quick actions */}
           <div className="space-y-2">
             <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Pruebas rápidas conectadas a Supabase
+              Acciones rápidas con datos reales
             </p>
             <div className="flex flex-wrap gap-2">
               {QUICK_PROMPTS.map((item) => (
@@ -318,7 +342,7 @@ export function AiCopilotDrawer({
                 <div
                   key={notice.id}
                   className={cn(
-                    "rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed",
+                    "whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed",
                     notice.role === "user" &&
                       "ml-8 bg-emerald-500/15 text-zinc-900 dark:bg-emerald-400/15 dark:text-zinc-100",
                     notice.role === "assistant" &&
@@ -335,62 +359,64 @@ export function AiCopilotDrawer({
 
           {/* Pending proposals (Human-in-the-loop) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Propuestas pendientes ({pendingProposals.length})
-              </p>
-            </div>
+            <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              Propuestas pendientes de confirmación ({pendingProposals.length})
+            </p>
 
             {pendingProposals.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-white/60 p-4 text-xs text-zinc-500 dark:border-white/[0.08] dark:bg-[#111313]/50 dark:text-zinc-400">
-                No tienes propuestas pendientes. Pídeme agendar una visita o usa
-                un botón rápido para verificar choques reales en{" "}
-                <code className="font-mono text-[11px]">calendar_events</code>.
+                No tienes propuestas pendientes. Toda escritura en Calendario,
+                Tareas, Propiedades, Contactos o Human Takeover aparecerá aquí
+                para tu aprobación.
               </div>
             ) : (
               pendingProposals.map((proposal) => {
                 const payload = extractProposalPayload(proposal);
-                const isCalendar = payload?.kind === "create_calendar_event";
-                const conflicts = isCalendar ? payload.conflicts : [];
                 const busy = reviewingId === proposal.id;
+                const actionLabel =
+                  PROPOSAL_ACTION_LABELS[proposal.action_type] ??
+                  proposal.action_type;
 
                 return (
                   <div
                     key={proposal.id}
                     className="space-y-3 rounded-2xl border border-zinc-200/80 bg-white p-4 dark:border-white/[0.08] dark:bg-[#111313]"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
-                            {isCalendar ? (
-                              <>
-                                <Calendar className="h-3 w-3" />
-                                Evento de calendario
-                              </>
-                            ) : (
-                              <>
-                                <Clock className="h-3 w-3" />
-                                Cronograma diario IA
-                              </>
-                            )}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
+                          {payload?.kind === "create_calendar_event" ? (
+                            <Calendar className="h-3 w-3" />
+                          ) : payload?.kind === "create_task" ? (
+                            <CheckSquare className="h-3 w-3" />
+                          ) : payload?.kind === "create_property" ? (
+                            <Building2 className="h-3 w-3" />
+                          ) : payload?.kind === "create_contact" ? (
+                            <UserPlus className="h-3 w-3" />
+                          ) : payload?.kind === "enable_human_takeover" ? (
+                            <Hand className="h-3 w-3" />
+                          ) : (
+                            <Clock className="h-3 w-3" />
+                          )}
+                          {actionLabel}
+                        </span>
+
+                        {payload?.kind === "create_calendar_event" &&
+                        payload.reminder_24h_enabled ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
+                            <Bell className="h-3 w-3 text-emerald-500" />
+                            Aviso 24h
                           </span>
-
-                          {isCalendar && payload.reminder_24h_enabled ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                              <Bell className="h-3 w-3 text-emerald-500 dark:text-emerald-400" />
-                              Recordatorio 24h
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                          {proposal.title}
-                        </h3>
+                        ) : null}
                       </div>
+
+                      <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                        {proposal.title}
+                      </h3>
                     </div>
 
-                    {isCalendar ? (
+                    {/* Structured Preview by Action Type */}
+                    {payload?.kind === "create_calendar_event" ? (
                       <div className="space-y-2 rounded-xl bg-[#F7F9F8] p-3 text-xs dark:bg-[#090A0A]">
                         <div className="flex items-center justify-between text-zinc-600 dark:text-zinc-300">
                           <span>Horario propuesto</span>
@@ -398,24 +424,21 @@ export function AiCopilotDrawer({
                             {formatDateTimeEs(payload.start_at)}
                           </span>
                         </div>
-
-                        {conflicts.length === 0 ? (
+                        {payload.conflicts.length === 0 ? (
                           <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              Sin choques detectados en tu calendario real.
-                            </span>
+                            <span>Sin choques detectados en calendario.</span>
                           </div>
                         ) : (
                           <div className="space-y-1 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300">
                             <div className="flex items-center gap-1.5 font-medium">
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                               <span>
-                                {conflicts.length} choque(s) detectado(s):
+                                {payload.conflicts.length} choque(s):
                               </span>
                             </div>
                             <ul className="space-y-0.5 pl-5">
-                              {conflicts.map((conflict) => (
+                              {payload.conflicts.map((conflict) => (
                                 <li key={conflict.id} className="list-disc">
                                   {conflict.title} ·{" "}
                                   {formatDateTimeEs(conflict.start_at)}
@@ -425,11 +448,32 @@ export function AiCopilotDrawer({
                           </div>
                         )}
                       </div>
-                    ) : payload ? (
+                    ) : payload?.kind === "add_daily_schedule_item" ? (
                       <div className="flex items-center justify-between rounded-xl bg-[#F7F9F8] p-3 text-xs text-zinc-600 dark:bg-[#090A0A] dark:text-zinc-300">
-                        <span>Cronograma de hoy ({payload.scheduled_date})</span>
+                        <span>Cronograma ({payload.scheduled_date})</span>
                         <span className="font-mono text-[11px] font-medium text-zinc-950 dark:text-zinc-100">
                           {formatTimeShort(payload.scheduled_time)}
+                        </span>
+                      </div>
+                    ) : payload?.kind === "create_property" ? (
+                      <div className="rounded-xl bg-[#F7F9F8] p-3 text-xs text-zinc-600 dark:bg-[#090A0A] dark:text-zinc-300">
+                        <span>
+                          {payload.operation_type === "rent"
+                            ? "Alquiler"
+                            : "Venta"}
+                          {payload.price !== null
+                            ? ` · ${formatMoney(payload.price, payload.currency)}`
+                            : ""}
+                          {payload.neighborhood
+                            ? ` · ${payload.neighborhood}`
+                            : ""}
+                        </span>
+                      </div>
+                    ) : payload?.kind === "create_contact" ? (
+                      <div className="rounded-xl bg-[#F7F9F8] p-3 text-xs text-zinc-600 dark:bg-[#090A0A] dark:text-zinc-300">
+                        <span>
+                          Roles: {payload.contact_roles.join(", ")}
+                          {payload.phone ? ` · ${payload.phone}` : ""}
                         </span>
                       </div>
                     ) : null}
@@ -452,7 +496,7 @@ export function AiCopilotDrawer({
                         ) : (
                           <Check className="h-3.5 w-3.5" />
                         )}
-                        {isCalendar ? "Aprobar y Agendar" : "Aprobar y Sumar"}
+                        Aprobar y Ejecutar
                       </button>
 
                       <button
@@ -475,7 +519,7 @@ export function AiCopilotDrawer({
           {historyProposals.length > 0 ? (
             <div className="space-y-2.5 pt-2">
               <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Historial reciente persistido
+                Historial reciente
               </p>
               <div className="space-y-2">
                 {historyProposals.map((proposal) => {
@@ -491,9 +535,8 @@ export function AiCopilotDrawer({
                           {proposal.title}
                         </p>
                         <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          {proposal.action_type === "create_calendar_event"
-                            ? "Calendario · Recordatorio 24h"
-                            : "Cronograma diario · IA"}
+                          {PROPOSAL_ACTION_LABELS[proposal.action_type] ??
+                            proposal.action_type}
                         </p>
                       </div>
                       <span
@@ -526,7 +569,8 @@ export function AiCopilotDrawer({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            submitPrompt(prompt);
+            onConsumePrefill?.();
+            submitPrompt(displayedPrompt);
           }}
           className="border-t border-zinc-200/70 bg-white p-4 dark:border-white/[0.06] dark:bg-[#111313]"
         >
@@ -538,15 +582,18 @@ export function AiCopilotDrawer({
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                value={displayedPrompt}
+                onChange={(e) => {
+                  if (prefillPrompt) onConsumePrefill?.();
+                  setPrompt(e.target.value);
+                }}
                 disabled={isSubmitting}
-                placeholder="Ej: Agendar visita depto Recoleta mañana 15:30..."
+                placeholder="Consulta tus datos o pide agendar / crear..."
                 className="h-10 flex-1 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-4 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
               />
               <button
                 type="submit"
-                disabled={isSubmitting || prompt.trim().length < 3}
+                disabled={isSubmitting || displayedPrompt.trim().length < 3}
                 aria-label="Enviar a Gest AI"
                 className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
               >

@@ -1,9 +1,11 @@
 "use client";
 
 import { useOptimistic, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  Calendar,
   CalendarClock,
   Check,
   Loader2,
@@ -19,19 +21,39 @@ import {
   createDailyScheduleItemAction,
 } from "../actions";
 import { sortDailyScheduleItems } from "../domain";
+import type { DashboardReferenceCatalog } from "../repository";
 
 interface DailySchedulePanelProps {
   initialItems: DailyScheduleItemRow[];
   todayLabel: string;
+  catalog: DashboardReferenceCatalog;
 }
 
 type ScheduleOptimisticAction =
   | { type: "add"; item: DailyScheduleItemRow }
   | { type: "remove"; itemId: string };
 
+function getRelatedEntityLink(
+  entityType: string | null
+): { href: string; label: string } | null {
+  switch (entityType) {
+    case "calendar_event":
+      return { href: "/calendar", label: "Calendario" };
+    case "property":
+      return { href: "/properties", label: "Propiedad" };
+    case "contact":
+      return { href: "/contacts", label: "Contacto" };
+    case "deal":
+      return { href: "/pipeline", label: "Embudo" };
+    default:
+      return null;
+  }
+}
+
 export function DailySchedulePanel({
   initialItems,
   todayLabel,
+  catalog,
 }: DailySchedulePanelProps) {
   const router = useRouter();
   const [items, applyScheduleUpdate] = useOptimistic(
@@ -50,6 +72,7 @@ export function DailySchedulePanel({
 
   const [title, setTitle] = useState("");
   const [scheduledTime, setScheduledTime] = useState("");
+  const [relatedChoice, setRelatedChoice] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isAdding, startAddTransition] = useTransition();
   const [, startCompleteTransition] = useTransition();
@@ -64,10 +87,33 @@ export function DailySchedulePanel({
 
     setError(null);
 
+    let relatedEntityType:
+      | "property"
+      | "contact"
+      | "deal"
+      | "calendar_event"
+      | undefined;
+    let relatedEntityId: string | undefined;
+
+    if (relatedChoice.includes(":")) {
+      const [type, id] = relatedChoice.split(":");
+      if (
+        type === "property" ||
+        type === "contact" ||
+        type === "deal" ||
+        type === "calendar_event"
+      ) {
+        relatedEntityType = type;
+        relatedEntityId = id;
+      }
+    }
+
     startAddTransition(async () => {
       const result = await createDailyScheduleItemAction({
         title: cleanTitle,
         scheduledTime: scheduledTime || undefined,
+        relatedEntityType,
+        relatedEntityId,
       });
 
       if (!result.ok || !result.data) {
@@ -78,6 +124,7 @@ export function DailySchedulePanel({
       applyScheduleUpdate({ type: "add", item: result.data });
       setTitle("");
       setScheduledTime("");
+      setRelatedChoice("");
       router.refresh();
     });
   }
@@ -87,7 +134,6 @@ export function DailySchedulePanel({
     setCompletingIds((prev) => ({ ...prev, [item.id]: true }));
 
     startCompleteTransition(async () => {
-      // Desaparece reactivamente del cronograma diario al tildarlo
       applyScheduleUpdate({ type: "remove", itemId: item.id });
 
       const result = await completeDailyScheduleItemAction(item.id);
@@ -129,7 +175,7 @@ export function DailySchedulePanel({
       </div>
 
       {/* Quick add broker daily item */}
-      <form onSubmit={handleAdd} className="mt-5 space-y-2.5">
+      <form onSubmit={handleAdd} className="mt-5 space-y-2">
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
             type="text"
@@ -165,6 +211,33 @@ export function DailySchedulePanel({
           </div>
         </div>
 
+        {catalog.properties.length > 0 || catalog.deals.length > 0 ? (
+          <select
+            aria-label="Vincular registro opcional"
+            value={relatedChoice}
+            onChange={(e) => setRelatedChoice(e.target.value)}
+            disabled={isAdding}
+            className="h-8 w-full rounded-xl border border-zinc-200/70 bg-[#F7F9F8] px-2.5 text-[11px] text-zinc-600 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.07] dark:bg-[#090A0A] dark:text-zinc-400"
+          >
+            <option value="">Sin vínculo de registro (opcional)</option>
+            {catalog.deals.slice(0, 15).map((d) => (
+              <option key={`deal:${d.id}`} value={`deal:${d.id}`}>
+                Embudo: {d.label}
+              </option>
+            ))}
+            {catalog.properties.slice(0, 15).map((p) => (
+              <option key={`property:${p.id}`} value={`property:${p.id}`}>
+                Propiedad: {p.label}
+              </option>
+            ))}
+            {catalog.contacts.slice(0, 15).map((c) => (
+              <option key={`contact:${c.id}`} value={`contact:${c.id}`}>
+                Contacto: {c.label}
+              </option>
+            ))}
+          </select>
+        ) : null}
+
         {error ? (
           <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -190,6 +263,7 @@ export function DailySchedulePanel({
             {items.map((item) => {
               const isAi = item.source === "ai";
               const isBusy = Boolean(completingIds[item.id]);
+              const entityLink = getRelatedEntityLink(item.related_entity_type);
 
               return (
                 <li
@@ -212,9 +286,20 @@ export function DailySchedulePanel({
                     {formatTimeShort(item.scheduled_time)}
                   </span>
 
-                  <p className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    {item.title}
-                  </p>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      {item.title}
+                    </p>
+                    {entityLink ? (
+                      <Link
+                        href={entityLink.href}
+                        className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+                      >
+                        <Calendar className="h-2.5 w-2.5" />
+                        Ver en {entityLink.label}
+                      </Link>
+                    ) : null}
+                  </div>
 
                   <span
                     className={cn(

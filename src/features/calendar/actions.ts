@@ -1,0 +1,206 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import { getAuthContext } from "@/shared/auth/session";
+import type { CalendarEventRow, CalendarEventStatus } from "@/shared/db/types";
+import {
+  createCalendarEventRecord,
+  findCalendarConflicts,
+  updateCalendarEventRecord,
+  updateCalendarEventStatusRecord,
+  type CalendarConflictSummary,
+} from "./repository";
+import {
+  createCalendarEventSchema,
+  updateCalendarEventSchema,
+  updateCalendarEventStatusSchema,
+  type CreateCalendarEventInput,
+  type UpdateCalendarEventInput,
+} from "./schema";
+
+export interface CalendarMutationResult<T = void> {
+  ok: boolean;
+  data?: T;
+  dealAdvanced?: boolean;
+  conflicts?: CalendarConflictSummary[];
+  error?: string;
+}
+
+export async function createCalendarEventAction(
+  input: CreateCalendarEventInput
+): Promise<CalendarMutationResult<CalendarEventRow>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
+
+  const parsed = createCalendarEventSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error:
+        parsed.error.issues[0]?.message ?? "Revisa los datos del evento.",
+    };
+  }
+
+  const startAtIso = new Date(
+    `${parsed.data.date}T${parsed.data.startTime}:00`
+  ).toISOString();
+  const endAtIso = new Date(
+    `${parsed.data.date}T${parsed.data.endTime}:00`
+  ).toISOString();
+
+  if (!parsed.data.allowOverlap) {
+    const conflicts = await findCalendarConflicts({
+      organizationId: ctx.organization.id,
+      startAtIso,
+      endAtIso,
+      assignedTo: parsed.data.assignedTo ?? ctx.user.id,
+    });
+
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        conflicts,
+        error: `Existe superposición horaria con "${conflicts[0].title}". Ajusta el horario o confirma guardar igualmente.`,
+      };
+    }
+  }
+
+  try {
+    const { event, dealAdvanced } = await createCalendarEventRecord({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      eventType: parsed.data.eventType,
+      date: parsed.data.date,
+      startTime: parsed.data.startTime,
+      endTime: parsed.data.endTime,
+      assignedTo: parsed.data.assignedTo,
+      propertyId: parsed.data.propertyId,
+      contactId: parsed.data.contactId,
+      dealId: parsed.data.dealId,
+      reminder24hEnabled: parsed.data.reminder24hEnabled,
+      syncToDailySchedule: parsed.data.syncToDailySchedule,
+    });
+
+    revalidatePath("/calendar");
+    revalidatePath("/pipeline");
+    revalidatePath("/");
+    return { ok: true, data: event, dealAdvanced };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error ? error.message : "No se pudo crear el evento.",
+    };
+  }
+}
+
+export async function updateCalendarEventAction(
+  input: UpdateCalendarEventInput
+): Promise<CalendarMutationResult<CalendarEventRow>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
+
+  const parsed = updateCalendarEventSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error:
+        parsed.error.issues[0]?.message ?? "Revisa los campos del evento.",
+    };
+  }
+
+  const startAtIso = new Date(
+    `${parsed.data.date}T${parsed.data.startTime}:00`
+  ).toISOString();
+  const endAtIso = new Date(
+    `${parsed.data.date}T${parsed.data.endTime}:00`
+  ).toISOString();
+
+  if (
+    !parsed.data.allowOverlap &&
+    (parsed.data.status === "scheduled" || parsed.data.status === "confirmed")
+  ) {
+    const conflicts = await findCalendarConflicts({
+      organizationId: ctx.organization.id,
+      startAtIso,
+      endAtIso,
+      assignedTo: parsed.data.assignedTo ?? ctx.user.id,
+      excludeEventId: parsed.data.eventId,
+    });
+
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        conflicts,
+        error: `Existe superposición horaria con "${conflicts[0].title}".`,
+      };
+    }
+  }
+
+  try {
+    const event = await updateCalendarEventRecord({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      eventId: parsed.data.eventId,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      eventType: parsed.data.eventType,
+      status: parsed.data.status,
+      date: parsed.data.date,
+      startTime: parsed.data.startTime,
+      endTime: parsed.data.endTime,
+      assignedTo: parsed.data.assignedTo,
+      propertyId: parsed.data.propertyId,
+      contactId: parsed.data.contactId,
+      dealId: parsed.data.dealId,
+      reminder24hEnabled: parsed.data.reminder24hEnabled,
+    });
+
+    revalidatePath("/calendar");
+    return { ok: true, data: event };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar el evento.",
+    };
+  }
+}
+
+export async function updateCalendarEventStatusAction(input: {
+  eventId: string;
+  status: CalendarEventStatus;
+}): Promise<CalendarMutationResult<CalendarEventRow>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
+
+  const parsed = updateCalendarEventStatusSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: "Estado o evento inválido." };
+  }
+
+  try {
+    const event = await updateCalendarEventStatusRecord({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      eventId: parsed.data.eventId,
+      status: parsed.data.status,
+    });
+
+    revalidatePath("/calendar");
+    return { ok: true, data: event };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar el estado.",
+    };
+  }
+}

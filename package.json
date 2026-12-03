@@ -9,11 +9,15 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.131",
+    "@ai-sdk/openai": "^4.0.129",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
+    "ai": "^7.0.189",
     "clsx": "^2.1.1",
     "lucide-react": "^1.87.0",
     "next": "16.5.0",
+    "pdf-lib": "^1.17.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwind-merge": "^3.7.3",

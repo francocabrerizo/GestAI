@@ -91,8 +91,23 @@ export function KpiCardsRow({ metrics }: KpiCardsRowProps) {
             />
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Recaudado vs objetivo mensual ({metrics.currency})
+            Recaudado vs objetivo mensual ({metrics.currency} ·{" "}
+            {metrics.periodMonthLabel})
           </p>
+          {metrics.secondaryCurrency ? (
+            <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              {metrics.secondaryCurrency}:{" "}
+              {formatCompactMoney(
+                metrics.secondaryCollectedAmount ?? 0,
+                metrics.secondaryCurrency
+              )}{" "}
+              de{" "}
+              {formatCompactMoney(
+                metrics.secondaryExpectedAmount ?? 0,
+                metrics.secondaryCurrency
+              )}
+            </p>
+          ) : null}
         </div>
       </article>
     </section>

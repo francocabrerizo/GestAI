@@ -4,6 +4,7 @@ import { getAuthContext } from "@/shared/auth/session";
 import { formatSpanishLongDate, getTodayIsoDate } from "@/shared/lib/format";
 import {
   getDashboardMetrics,
+  getDashboardReferenceCatalog,
   listPendingTasks,
   listTodayDailyScheduleItems,
 } from "../repository";
@@ -34,14 +35,16 @@ export async function DashboardView() {
   const todayIso = getTodayIsoDate(now);
   const todayLabel = formatSpanishLongDate(now);
 
-  const [metrics, pendingTasks, dailyScheduleItems] = await Promise.all([
-    getDashboardMetrics(
-      auth.organization.id,
-      auth.organization.defaultCurrency
-    ),
-    listPendingTasks(auth.organization.id),
-    listTodayDailyScheduleItems(auth.organization.id, todayIso),
-  ]);
+  const [metrics, pendingTasks, dailyScheduleItems, catalog] =
+    await Promise.all([
+      getDashboardMetrics(
+        auth.organization.id,
+        auth.organization.defaultCurrency
+      ),
+      listPendingTasks(auth.organization.id),
+      listTodayDailyScheduleItems(auth.organization.id, todayIso),
+      getDashboardReferenceCatalog(auth.organization.id),
+    ]);
 
   return (
     <div className="space-y-6">
@@ -76,12 +79,13 @@ export async function DashboardView() {
       {/* Main Split: Pending Tasks (left) + Daily Schedule (right) */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <PendingTasksPanel initialTasks={pendingTasks} />
+          <PendingTasksPanel initialTasks={pendingTasks} catalog={catalog} />
         </div>
         <div className="lg:col-span-5">
           <DailySchedulePanel
             initialItems={dailyScheduleItems}
             todayLabel={todayLabel}
+            catalog={catalog}
           />
         </div>
       </div>
