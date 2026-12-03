@@ -54,6 +54,7 @@ export async function createWorkOrderAction(
       estimatedCost: parsed.data.estimatedCost,
       currency: parsed.data.currency,
       chargedTo: parsed.data.chargedTo,
+      timezone: ctx.organization.timezone,
     });
 
     revalidatePath("/maintenance");
@@ -94,6 +95,7 @@ export async function updateWorkOrderStatusAction(input: {
       status: parsed.data.status,
       actualCost: parsed.data.actualCost,
       assignedMemberId: parsed.data.assignedMemberId,
+      timezone: ctx.organization.timezone,
     });
 
     revalidatePath("/maintenance");

@@ -7,7 +7,11 @@ import type {
   CalendarEventStatus,
   CalendarEventType,
 } from "@/shared/db/types";
-import { formatDateTimeEs } from "@/shared/lib/format";
+import {
+  extractIsoDateInTimezone,
+  extractTimeInTimezone,
+  formatDateTimeInTimezone,
+} from "@/shared/lib/dates";
 import {
   createCalendarEventAction,
   updateCalendarEventAction,
@@ -15,8 +19,6 @@ import {
 import {
   CALENDAR_EVENT_TYPE_META,
   CALENDAR_STATUS_LABELS,
-  extractLocalTimeHHMM,
-  toLocalIsoDate,
   type CalendarEventViewItem,
   type CalendarOptionItem,
 } from "../domain";
@@ -25,6 +27,7 @@ import type { CalendarConflictSummary } from "../repository";
 interface CalendarEventModalProps {
   event: CalendarEventViewItem | null;
   defaultDateIso: string;
+  organizationTimezone: string;
   initialDealId?: string;
   initialContactId?: string;
   initialPropertyId?: string;
@@ -39,6 +42,7 @@ interface CalendarEventModalProps {
 export function CalendarEventModal({
   event,
   defaultDateIso,
+  organizationTimezone,
   initialDealId,
   initialContactId,
   initialPropertyId,
@@ -68,13 +72,17 @@ export function CalendarEventModal({
     event?.status ?? "scheduled"
   );
   const [date, setDate] = useState(
-    event ? toLocalIsoDate(new Date(event.startAt)) : defaultDateIso
+    event
+      ? extractIsoDateInTimezone(event.startAt, organizationTimezone)
+      : defaultDateIso
   );
   const [startTime, setStartTime] = useState(
-    event ? extractLocalTimeHHMM(event.startAt) : "10:00"
+    event
+      ? extractTimeInTimezone(event.startAt, organizationTimezone)
+      : "10:00"
   );
   const [endTime, setEndTime] = useState(
-    event ? extractLocalTimeHHMM(event.endAt) : "11:00"
+    event ? extractTimeInTimezone(event.endAt, organizationTimezone) : "11:00"
   );
   const [assignedTo, setAssignedTo] = useState(
     event?.assignedTo ?? preselectedDeal?.assignedTo ?? currentUserId
@@ -420,7 +428,12 @@ export function CalendarEventModal({
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
                     {conflicts.map((c) => (
                       <li key={c.id}>
-                        {c.title} ({formatDateTimeEs(c.startAt)})
+                        {c.title} (
+                        {formatDateTimeInTimezone(
+                          c.startAt,
+                          organizationTimezone
+                        )}
+                        )
                       </li>
                     ))}
                   </ul>

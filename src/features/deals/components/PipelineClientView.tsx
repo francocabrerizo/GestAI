@@ -24,11 +24,8 @@ import {
 import type { DealStage } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import {
-  formatDateTimeEs,
-  formatMoney,
-  getTodayIsoDate,
-} from "@/shared/lib/format";
+import { shiftIsoDateDays } from "@/shared/lib/dates";
+import { formatDateTimeEs, formatMoney } from "@/shared/lib/format";
 import {
   assignDealAgentAction,
   deleteDealAction,
@@ -58,13 +55,6 @@ type OptimisticAction =
       assignedAgentName: string | null;
     }
   | { type: "delete"; dealId: string };
-
-function shiftIsoDate(isoDate: string, deltaDays: number): string {
-  const dt = new Date(`${isoDate}T12:00:00`);
-  if (Number.isNaN(dt.getTime())) return getTodayIsoDate();
-  dt.setDate(dt.getDate() + deltaDays);
-  return getTodayIsoDate(dt);
-}
 
 export function PipelineClientView({ data }: PipelineClientViewProps) {
   const router = useRouter();
@@ -97,11 +87,9 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
     }
   );
 
-  // Day-by-day default per BRIEF.md, with quick toggle to 7d / Mes / Todos
+  // Day-by-day default per BRIEF.md using organization's real timezone (`data.todayIso`)
   const [dateRange, setDateRange] = useState<PipelineDateRange>("day");
-  const [selectedDate, setSelectedDate] = useState<string>(() =>
-    getTodayIsoDate()
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(data.todayIso);
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -123,7 +111,14 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
   const filteredDeals = useMemo(() => {
     const q = search.trim().toLowerCase();
     return deals.filter((deal) => {
-      if (!matchesPipelineDateFilter(deal, dateRange, selectedDate)) {
+      if (
+        !matchesPipelineDateFilter(
+          deal,
+          dateRange,
+          selectedDate,
+          data.organizationTimezone
+        )
+      ) {
         return false;
       }
       if (onlyUnassigned && deal.assignedTo !== null) {
@@ -149,7 +144,15 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
       }
       return true;
     });
-  }, [deals, dateRange, selectedDate, onlyUnassigned, agentFilter, search]);
+  }, [
+    deals,
+    dateRange,
+    selectedDate,
+    data.organizationTimezone,
+    onlyUnassigned,
+    agentFilter,
+    search,
+  ]);
 
   const valuesByCurrency = useMemo(
     () => computePipelineValueByCurrency(filteredDeals),
@@ -276,14 +279,16 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
             Analizar con Gest AI
           </button>
 
-          <button
-            type="button"
-            onClick={() => openNewModal("ai_qualified")}
-            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-          >
-            <Plus className="h-4 w-4" />
-            Nueva oportunidad
-          </button>
+          {data.canWrite ? (
+            <button
+              type="button"
+              onClick={() => openNewModal("ai_qualified")}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+            >
+              <Plus className="h-4 w-4" />
+              Nueva oportunidad
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -322,7 +327,9 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                 <button
                   type="button"
                   aria-label="Día anterior"
-                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+                  onClick={() =>
+                    setSelectedDate((d) => shiftIsoDateDays(d, -1))
+                  }
                   className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
@@ -337,14 +344,16 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                 <button
                   type="button"
                   aria-label="Día siguiente"
-                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+                  onClick={() =>
+                    setSelectedDate((d) => shiftIsoDateDays(d, 1))
+                  }
                   className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedDate(getTodayIsoDate())}
+                  onClick={() => setSelectedDate(data.todayIso)}
                   className="rounded-full px-2 py-0.5 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
                 >
                   Hoy
@@ -472,6 +481,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
               }}
               onDrop={(e) => {
                 e.preventDefault();
+                if (!data.canWrite) return;
                 const droppedId =
                   e.dataTransfer.getData("text/plain") || draggedDealId;
                 setDragOverStage(null);
@@ -507,14 +517,16 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                   <span className="rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300">
                     {columnDeals.length}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => openNewModal(column.key)}
-                    aria-label={`Crear oportunidad en ${column.label}`}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
+                  {data.canWrite ? (
+                    <button
+                      type="button"
+                      onClick={() => openNewModal(column.key)}
+                      aria-label={`Crear oportunidad en ${column.label}`}
+                      className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -536,8 +548,9 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                     return (
                       <article
                         key={deal.id}
-                        draggable
+                        draggable={data.canWrite}
                         onDragStart={(e) => {
+                          if (!data.canWrite) return;
                           setDraggedDealId(deal.id);
                           e.dataTransfer.setData("text/plain", deal.id);
                         }}
@@ -670,41 +683,43 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                             </div>
 
                             {/* Quick Stage Move & Agent Reassign */}
-                            <div className="grid grid-cols-1 gap-1.5">
-                              <select
-                                aria-label="Mover etapa"
-                                value={deal.stage}
-                                onChange={(e) =>
-                                  handleMoveStage(
-                                    deal.id,
-                                    e.target.value as DealStage
-                                  )
-                                }
-                                className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
-                              >
-                                {DEAL_STAGE_COLUMNS.map((opt) => (
-                                  <option key={opt.key} value={opt.key}>
-                                    Etapa: {opt.shortLabel}
-                                  </option>
-                                ))}
-                              </select>
+                            {data.canWrite ? (
+                              <div className="grid grid-cols-1 gap-1.5">
+                                <select
+                                  aria-label="Mover etapa"
+                                  value={deal.stage}
+                                  onChange={(e) =>
+                                    handleMoveStage(
+                                      deal.id,
+                                      e.target.value as DealStage
+                                    )
+                                  }
+                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                                >
+                                  {DEAL_STAGE_COLUMNS.map((opt) => (
+                                    <option key={opt.key} value={opt.key}>
+                                      Etapa: {opt.shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
 
-                              <select
-                                aria-label="Asignar agente"
-                                value={deal.assignedTo ?? ""}
-                                onChange={(e) =>
-                                  handleAssignAgent(deal.id, e.target.value)
-                                }
-                                className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
-                              >
-                                <option value="">Sin asignar (broker)</option>
-                                {data.agents.map((a) => (
-                                  <option key={a.id} value={a.id}>
-                                    Agente: {a.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                                <select
+                                  aria-label="Asignar agente"
+                                  value={deal.assignedTo ?? ""}
+                                  onChange={(e) =>
+                                    handleAssignAgent(deal.id, e.target.value)
+                                  }
+                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                                >
+                                  <option value="">Sin asignar (broker)</option>
+                                  {data.agents.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      Agente: {a.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            ) : null}
 
                             {/* Action Row: CHAT, Visita, Editar, Eliminar */}
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -724,23 +739,27 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                                 Visita
                               </Link>
 
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(deal)}
-                                className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2.5 text-[10px] font-medium text-zinc-700 hover:border-zinc-400 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                                Editar
-                              </button>
+                              {data.canWrite ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(deal)}
+                                    className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2.5 text-[10px] font-medium text-zinc-700 hover:border-zinc-400 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    Editar
+                                  </button>
 
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(deal)}
-                                aria-label="Eliminar oportunidad"
-                                className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-red-500/20 text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(deal)}
+                                    aria-label="Eliminar oportunidad"
+                                    className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-red-500/20 text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </>
+                              ) : null}
                             </div>
                           </div>
                         ) : null}

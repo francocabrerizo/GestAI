@@ -1,5 +1,9 @@
 import { Lock } from "lucide-react";
-import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  hasAnyPermission,
+  hasPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import { getCalendarWorkspaceData } from "../repository";
 import { CalendarClientView } from "./CalendarClientView";
@@ -17,7 +21,12 @@ export async function CalendarOverview({
 }: CalendarOverviewProps) {
   const auth = await getAuthContext();
 
-  if (!hasPermission(auth, PERMISSIONS.CALENDAR_READ)) {
+  if (
+    !hasAnyPermission(auth, [
+      PERMISSIONS.CALENDAR_READ,
+      PERMISSIONS.CALENDAR_WRITE,
+    ])
+  ) {
     return (
       <div className="mx-auto max-w-xl rounded-3xl border border-zinc-200/70 bg-white p-8 text-center dark:border-white/[0.06] dark:bg-[#111313]">
         <Lock className="mx-auto h-6 w-6 text-zinc-400" />
@@ -33,6 +42,7 @@ export async function CalendarOverview({
   const data = await getCalendarWorkspaceData({
     organizationId: auth.organization.id,
     organizationName: auth.organization.name,
+    timezone: auth.organization.timezone,
     currentUserId: auth.user.id,
     canWrite: hasPermission(auth, PERMISSIONS.CALENDAR_WRITE),
   });

@@ -1,6 +1,10 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
+import {
+  getOrgPeriodMonthDate,
+  localDateTimeToUtcIso,
+} from "@/shared/lib/dates";
 import type {
   MaintenanceWorkspaceData,
   WorkOrderCategory,
@@ -10,10 +14,13 @@ import type {
   WorkOrderViewItem,
 } from "./domain";
 
-export async function getMaintenanceWorkspaceData(
-  organizationId: string,
-  defaultCurrency: Currency
-): Promise<MaintenanceWorkspaceData> {
+export async function getMaintenanceWorkspaceData(params: {
+  organizationId: string;
+  defaultCurrency: Currency;
+  canWrite: boolean;
+  timezone: string;
+}): Promise<MaintenanceWorkspaceData> {
+  const { organizationId, defaultCurrency } = params;
   const supabase = await createServerSupabaseClient();
 
   const [ordersRes, propertiesRes, contractsRes, contactsRes, membersRes, reviewsRes] =
@@ -150,6 +157,8 @@ export async function getMaintenanceWorkspaceData(
       secondary: m.rating,
     })),
     defaultCurrency,
+    canWrite: params.canWrite,
+    organizationTimezone: params.timezone,
   };
 }
 
@@ -168,8 +177,24 @@ export async function createWorkOrderRecord(params: {
   estimatedCost?: number;
   currency: Currency;
   chargedTo: WorkOrderChargedTo;
+  timezone: string;
 }): Promise<string> {
   const supabase = await createServerSupabaseClient();
+
+  let scheduledForUtc: string | null = null;
+  if (params.scheduledFor) {
+    const trimmed = params.scheduledFor.trim();
+    const localMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+    if (localMatch && !/[zZ]|[+-]\d{2}:\d{2}$/.test(trimmed)) {
+      scheduledForUtc = localDateTimeToUtcIso(
+        localMatch[1],
+        localMatch[2],
+        params.timezone
+      );
+    } else {
+      scheduledForUtc = new Date(trimmed).toISOString();
+    }
+  }
 
   const { data, error } = await supabase
     .from("work_orders")
@@ -183,10 +208,8 @@ export async function createWorkOrderRecord(params: {
       description: params.description?.trim() || null,
       category: params.category,
       priority: params.priority,
-      status: params.scheduledFor ? "scheduled" : "open",
-      scheduled_for: params.scheduledFor
-        ? new Date(params.scheduledFor).toISOString()
-        : null,
+      status: scheduledForUtc ? "scheduled" : "open",
+      scheduled_for: scheduledForUtc,
       estimated_cost:
         params.estimatedCost !== undefined ? params.estimatedCost : null,
       currency: params.currency,
@@ -230,6 +253,7 @@ export async function updateWorkOrderStatusRecord(params: {
   status: WorkOrderStatus;
   actualCost?: number;
   assignedMemberId?: string;
+  timezone: string;
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
@@ -277,7 +301,7 @@ export async function updateWorkOrderStatusRecord(params: {
       .maybeSingle();
 
     if (!existingEntry) {
-      const todayMonth = `${new Date().toISOString().slice(0, 7)}-01`;
+      const todayMonth = getOrgPeriodMonthDate(params.timezone);
       await supabase.from("financial_entries").insert({
         organization_id: params.organizationId,
         work_order_id: order.id,

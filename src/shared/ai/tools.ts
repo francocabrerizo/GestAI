@@ -3,7 +3,12 @@ import { z } from "zod";
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import type { AiActionProposalRow, NonNullJson } from "@/shared/db/types";
-import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  DEFAULT_TIMEZONE,
+  getOrgDateParts,
+  getOrgTodayIsoDate,
+} from "@/shared/lib/dates";
+import { sendOrganizationWebPush } from "@/shared/notifications/push";
 import {
   buildCalendarProposalReasoning,
   getRouteContextLabel,
@@ -15,6 +20,7 @@ import { getLlmConfigStatus, resolveLanguageModel } from "./provider";
 export interface CopilotTurnInput {
   organizationId: string;
   organizationName: string;
+  timezone: string;
   userId: string;
   userName: string;
   pathname: string;
@@ -79,6 +85,16 @@ async function insertProposal(params: {
     supabase
   );
 
+  // Notificación Web Push no bloqueante para nuevas propuestas de Gest AI
+  await sendOrganizationWebPush({
+    organizationId: params.organizationId,
+    payload: {
+      title: "Nueva propuesta de Gest AI",
+      body: proposal.title.slice(0, 140),
+      url: "/ai",
+    },
+  }).catch(() => undefined);
+
   return proposal;
 }
 
@@ -92,6 +108,7 @@ function buildGestAiTools(params: {
   organizationId: string;
   userId: string;
   pathname: string;
+  timezone: string;
   createdProposals: AiActionProposalRow[];
 }) {
   return {
@@ -303,6 +320,7 @@ function buildGestAiTools(params: {
           endAtIso: input.endAtIso,
           conflicts,
           pathname: params.pathname,
+          timezone: params.timezone,
         });
 
         const proposal = await insertProposal({
@@ -380,7 +398,7 @@ function buildGestAiTools(params: {
           return { proposalId: proposal.id, status: "pending_human_approval" };
         }
 
-        const today = getTodayIsoDate();
+        const today = getOrgTodayIsoDate(params.timezone);
         const proposal = await insertProposal({
           organizationId: params.organizationId,
           userId: params.userId,
@@ -685,7 +703,8 @@ async function runDeterministicRlsFallback(
   }
 
   // Por defecto: agenda / cronograma diario con verificación real de choques
-  const intent = parseSchedulingPrompt(input.prompt, input.pathname);
+  const tz = input.timezone || DEFAULT_TIMEZONE;
+  const intent = parseSchedulingPrompt(input.prompt, input.pathname, tz);
   if (intent.actionType === "add_daily_schedule_item") {
     const proposal = await insertProposal({
       organizationId: input.organizationId,
@@ -729,6 +748,7 @@ async function runDeterministicRlsFallback(
     endAtIso,
     conflicts,
     pathname: input.pathname,
+    timezone: tz,
   });
 
   const proposal = await insertProposal({
@@ -776,19 +796,22 @@ export async function runGestAiCopilotTurn(
     return runDeterministicRlsFallback(input, config);
   }
 
+  const tz = input.timezone || DEFAULT_TIMEZONE;
   const createdProposals: AiActionProposalRow[] = [];
   const tools = buildGestAiTools({
     organizationId: input.organizationId,
     userId: input.userId,
     pathname: input.pathname,
+    timezone: tz,
     createdProposals,
   });
 
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const localNow = getOrgDateParts(tz, now);
   const systemPrompt = [
     `Eres Gest AI, copiloto interno y mano derecha del broker de "${input.organizationName}".`,
     `Usuario actual: ${input.userName}. Pantalla activa: ${getRouteContextLabel(input.pathname)} (${input.pathname}).`,
-    `Fecha y hora actual (ISO): ${nowIso}.`,
+    `Zona horaria de la organización: ${tz}. Fecha y hora local actual: ${localNow.isoDate} ${localNow.hhmm} (UTC ISO: ${now.toISOString()}).`,
     `Idioma: español claro, cercano y profesional.`,
     `REGLAS CRÍTICAS:`,
     `1. Nunca inventes datos ni cifras: usa siempre tus herramientas (queryCrmData, summarizeLeadContext) para consultar PostgreSQL real.`,

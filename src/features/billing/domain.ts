@@ -125,6 +125,8 @@ export interface BillingWorkspaceData {
   contacts: BillingOptionItem[];
   defaultCurrency: Currency;
   canWrite: boolean;
+  currentMonthIso: string;
+  organizationTimezone: string;
 }
 
 export interface CurrencyTotals {

@@ -23,11 +23,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import {
-  formatDateTimeEs,
-  formatMoney,
-  getTodayIsoDate,
-} from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
 import {
   assignConversationAgentAction,
   createConversationAction,
@@ -95,7 +92,7 @@ export function ChatClientView({
 
   // Schedule visit form state
   const [visitTitle, setVisitTitle] = useState("");
-  const [visitDate, setVisitDate] = useState(() => getTodayIsoDate());
+  const [visitDate, setVisitDate] = useState(() => data.todayIso);
   const [visitStart, setVisitStart] = useState("11:00");
   const [visitEnd, setVisitEnd] = useState("12:00");
   const [visitReminder24h, setVisitReminder24h] = useState(true);
@@ -300,14 +297,16 @@ export function ChatClientView({
             </button>
           ) : null}
 
-          <button
-            type="button"
-            onClick={() => setNewChatModalOpen(true)}
-            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-          >
-            <Plus className="h-4 w-4" />
-            Nueva conversación
-          </button>
+          {data.canWrite ? (
+            <button
+              type="button"
+              onClick={() => setNewChatModalOpen(true)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              <Plus className="h-4 w-4" />
+              Nueva conversación
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -537,29 +536,37 @@ export function ChatClientView({
                 </div>
 
                 {/* Human Takeover Toggle */}
-                <button
-                  type="button"
-                  disabled={isMutating}
-                  onClick={handleToggleAiMode}
-                  className={cn(
-                    "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors disabled:opacity-50",
-                    activeConversation.aiMode === "ai_active"
-                      ? "border border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
-                      : "border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                  )}
-                >
-                  {activeConversation.aiMode === "ai_active" ? (
-                    <>
-                      <Hand className="h-3.5 w-3.5" />
-                      Tomar control (Human Takeover)
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-3.5 w-3.5" />
-                      Reactivar Gest AI
-                    </>
-                  )}
-                </button>
+                {data.canWrite ? (
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={handleToggleAiMode}
+                    className={cn(
+                      "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors disabled:opacity-50",
+                      activeConversation.aiMode === "ai_active"
+                        ? "border border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                        : "border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                    )}
+                  >
+                    {activeConversation.aiMode === "ai_active" ? (
+                      <>
+                        <Hand className="h-3.5 w-3.5" />
+                        Tomar control (Human Takeover)
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="h-3.5 w-3.5" />
+                        Reactivar Gest AI
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3 text-[11px] font-medium text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
+                    {activeConversation.aiMode === "ai_active"
+                      ? "Modo: IA activa"
+                      : "Modo: Human Takeover"}
+                  </span>
+                )}
               </div>
 
               {/* Messages Feed */}
@@ -592,7 +599,10 @@ export function ChatClientView({
                           </span>
                           <span>·</span>
                           <span className="font-mono">
-                            {formatDateTimeEs(msg.createdAt)}
+                            {formatDateTimeInTimezone(
+                              msg.createdAt,
+                              data.organizationTimezone
+                            )}
                           </span>
                         </div>
 
@@ -621,34 +631,42 @@ export function ChatClientView({
               </div>
 
               {/* Composer */}
-              <form
-                onSubmit={handleSendMessage}
-                className="border-t border-zinc-200/70 p-3.5 dark:border-white/[0.06]"
-              >
-                <div className="flex items-end gap-2">
-                  <textarea
-                    rows={2}
-                    value={draftBody}
-                    onChange={(e) => setDraftBody(e.target.value)}
-                    disabled={isSending}
-                    placeholder="Escribe una respuesta al cliente..."
-                    className="flex-1 resize-none rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isSending || !draftBody.trim()}
-                    aria-label="Enviar mensaje"
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
-                  >
-                    {isSending ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    Enviar
-                  </button>
+              {data.canWrite ? (
+                <form
+                  onSubmit={handleSendMessage}
+                  className="border-t border-zinc-200/70 p-3.5 dark:border-white/[0.06]"
+                >
+                  <div className="flex items-end gap-2">
+                    <textarea
+                      rows={2}
+                      value={draftBody}
+                      onChange={(e) => setDraftBody(e.target.value)}
+                      disabled={isSending}
+                      placeholder="Escribe una respuesta al cliente..."
+                      className="flex-1 resize-none rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSending || !draftBody.trim()}
+                      aria-label="Enviar mensaje"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      {isSending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      Enviar
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="border-t border-zinc-200/70 px-4 py-3 text-center text-xs text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
+                  Vista en solo lectura: necesitas el permiso{" "}
+                  <code className="font-mono">chat:write</code> para responder o
+                  tomar control de conversaciones.
                 </div>
-              </form>
+              )}
             </>
           )}
         </section>
@@ -714,9 +732,9 @@ export function ChatClientView({
                     </label>
                     <select
                       value={activeConversation.assignedTo ?? ""}
-                      disabled={isMutating}
+                      disabled={isMutating || !data.canWrite}
                       onChange={(e) => handleAssignAgent(e.target.value)}
-                      className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-xs text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                      className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-xs text-zinc-800 disabled:opacity-60 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
                     >
                       <option value="">Sin asignar (cola)</option>
                       {data.agents.map((a) => (
@@ -744,7 +762,7 @@ export function ChatClientView({
               </div>
 
               {/* Agendar visita CTA */}
-              {data.canWriteCalendar ? (
+              {data.canWrite && data.canWriteCalendar ? (
                 <button
                   type="button"
                   onClick={openVisitModal}
@@ -780,15 +798,19 @@ export function ChatClientView({
                     <p className="text-zinc-700 dark:text-zinc-300">
                       {activeConversation.aiSuggestedReply}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraftBody(activeConversation.aiSuggestedReply ?? "")
-                      }
-                      className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-500/30 dark:text-emerald-200"
-                    >
-                      Usar sugerencia
-                    </button>
+                    {data.canWrite ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftBody(
+                            activeConversation.aiSuggestedReply ?? ""
+                          )
+                        }
+                        className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-500/30 dark:text-emerald-200"
+                      >
+                        Usar sugerencia
+                      </button>
+                    ) : null}
                   </div>
                 ) : (
                   <p className="mt-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
@@ -799,28 +821,30 @@ export function ChatClientView({
               </div>
 
               {/* Quick Replies */}
-              <div>
-                <h4 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
-                  Respuestas rápidas
-                </h4>
-                <div className="mt-2 space-y-1.5">
-                  {QUICK_REPLIES.map((qr) => (
-                    <button
-                      key={qr.id}
-                      type="button"
-                      onClick={() => setDraftBody(qr.text)}
-                      className="w-full rounded-xl border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-2 text-left text-[11px] text-zinc-700 transition-colors hover:border-emerald-500/40 hover:bg-white dark:border-white/[0.06] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:bg-[#151818]"
-                    >
-                      <span className="block font-semibold text-zinc-900 dark:text-zinc-100">
-                        {qr.label}
-                      </span>
-                      <span className="line-clamp-1 text-zinc-500">
-                        {qr.text}
-                      </span>
-                    </button>
-                  ))}
+              {data.canWrite ? (
+                <div>
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Respuestas rápidas
+                  </h4>
+                  <div className="mt-2 space-y-1.5">
+                    {QUICK_REPLIES.map((qr) => (
+                      <button
+                        key={qr.id}
+                        type="button"
+                        onClick={() => setDraftBody(qr.text)}
+                        className="w-full rounded-xl border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-2 text-left text-[11px] text-zinc-700 transition-colors hover:border-emerald-500/40 hover:bg-white dark:border-white/[0.06] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:bg-[#151818]"
+                      >
+                        <span className="block font-semibold text-zinc-900 dark:text-zinc-100">
+                          {qr.label}
+                        </span>
+                        <span className="line-clamp-1 text-zinc-500">
+                          {qr.text}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </>
           )}
         </aside>

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import type { DailyScheduleItemRow, TaskRow } from "@/shared/db/types";
-import { getTodayIsoDate } from "@/shared/lib/format";
+import { getOrgTodayIsoDate } from "@/shared/lib/dates";
 import {
   completeDailyScheduleItem,
   completePendingTask,
@@ -120,7 +120,7 @@ export async function createDailyScheduleItemAction(
       organizationId: ctx.organization.id,
       userId: ctx.user.id,
       title: parsed.data.title,
-      scheduledDate: getTodayIsoDate(),
+      scheduledDate: getOrgTodayIsoDate(ctx.organization.timezone),
       scheduledTime: formattedTime,
       relatedEntityType: parsed.data.relatedEntityType,
       relatedEntityId: parsed.data.relatedEntityId,

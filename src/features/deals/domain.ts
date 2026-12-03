@@ -1,4 +1,5 @@
 import type { Currency, DealStage } from "@/shared/db/types";
+import { extractIsoDateInTimezone } from "@/shared/lib/dates";
 
 export type DealStatus = "open" | "won" | "lost";
 export type PipelineDateRange = "day" | "week" | "month" | "all";
@@ -126,45 +127,43 @@ export interface PipelineWorkspaceData {
   properties: PipelineOptionItem[];
   agents: PipelineOptionItem[];
   defaultCurrency: Currency;
+  organizationTimezone: string;
+  todayIso: string;
+  canWrite: boolean;
 }
 
 export function matchesPipelineDateFilter(
   deal: DealCardItem,
   range: PipelineDateRange,
-  selectedDateIso: string
+  selectedDateIso: string,
+  timezone: string
 ): boolean {
   if (range === "all") return true;
 
-  const target = new Date(`${selectedDateIso}T12:00:00`);
-  if (Number.isNaN(target.getTime())) return true;
+  const targetMs = Date.parse(`${selectedDateIso}T12:00:00Z`);
+  if (Number.isNaN(targetMs)) return true;
+  const targetMonth = selectedDateIso.slice(0, 7);
 
-  const candidates = [deal.stageChangedAt, deal.createdAt];
+  const candidateIsoDates = [
+    extractIsoDateInTimezone(deal.stageChangedAt, timezone),
+    extractIsoDateInTimezone(deal.createdAt, timezone),
+  ];
   if (deal.expectedCloseDate) {
-    candidates.push(`${deal.expectedCloseDate}T12:00:00`);
+    candidateIsoDates.push(deal.expectedCloseDate);
   }
 
-  return candidates.some((iso) => {
-    const dt = new Date(iso);
-    if (Number.isNaN(dt.getTime())) return false;
-
+  return candidateIsoDates.some((candidateIso) => {
     if (range === "day") {
-      return (
-        dt.getFullYear() === target.getFullYear() &&
-        dt.getMonth() === target.getMonth() &&
-        dt.getDate() === target.getDate()
-      );
+      return candidateIso === selectedDateIso;
     }
 
     if (range === "week") {
-      const diffMs = Math.abs(target.getTime() - dt.getTime());
-      return diffMs <= 7 * 24 * 60 * 60 * 1000;
+      const candidateMs = Date.parse(`${candidateIso}T12:00:00Z`);
+      if (Number.isNaN(candidateMs)) return false;
+      return Math.abs(targetMs - candidateMs) <= 7 * 24 * 60 * 60 * 1000;
     }
 
-    // month
-    return (
-      dt.getFullYear() === target.getFullYear() &&
-      dt.getMonth() === target.getMonth()
-    );
+    return candidateIso.slice(0, 7) === targetMonth;
   });
 }
 

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import type { CalendarEventRow, CalendarEventStatus } from "@/shared/db/types";
+import { localDateTimeToUtcIso } from "@/shared/lib/dates";
 import {
   createCalendarEventRecord,
   findCalendarConflicts,
@@ -42,12 +43,16 @@ export async function createCalendarEventAction(
     };
   }
 
-  const startAtIso = new Date(
-    `${parsed.data.date}T${parsed.data.startTime}:00`
-  ).toISOString();
-  const endAtIso = new Date(
-    `${parsed.data.date}T${parsed.data.endTime}:00`
-  ).toISOString();
+  const startAtIso = localDateTimeToUtcIso(
+    parsed.data.date,
+    parsed.data.startTime,
+    ctx.organization.timezone
+  );
+  const endAtIso = localDateTimeToUtcIso(
+    parsed.data.date,
+    parsed.data.endTime,
+    ctx.organization.timezone
+  );
 
   if (!parsed.data.allowOverlap) {
     const conflicts = await findCalendarConflicts({
@@ -69,6 +74,7 @@ export async function createCalendarEventAction(
   try {
     const { event, dealAdvanced } = await createCalendarEventRecord({
       organizationId: ctx.organization.id,
+      timezone: ctx.organization.timezone,
       actorUserId: ctx.user.id,
       title: parsed.data.title,
       description: parsed.data.description,
@@ -112,12 +118,16 @@ export async function updateCalendarEventAction(
     };
   }
 
-  const startAtIso = new Date(
-    `${parsed.data.date}T${parsed.data.startTime}:00`
-  ).toISOString();
-  const endAtIso = new Date(
-    `${parsed.data.date}T${parsed.data.endTime}:00`
-  ).toISOString();
+  const startAtIso = localDateTimeToUtcIso(
+    parsed.data.date,
+    parsed.data.startTime,
+    ctx.organization.timezone
+  );
+  const endAtIso = localDateTimeToUtcIso(
+    parsed.data.date,
+    parsed.data.endTime,
+    ctx.organization.timezone
+  );
 
   if (
     !parsed.data.allowOverlap &&
@@ -143,6 +153,7 @@ export async function updateCalendarEventAction(
   try {
     const event = await updateCalendarEventRecord({
       organizationId: ctx.organization.id,
+      timezone: ctx.organization.timezone,
       actorUserId: ctx.user.id,
       eventId: parsed.data.eventId,
       title: parsed.data.title,

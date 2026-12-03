@@ -197,6 +197,9 @@ export interface ChatWorkspaceData {
   agents: ChatSelectOption[];
   zernioConfigured: boolean;
   zernioWebhookConfigured: boolean;
+  canWrite: boolean;
   canManageChannels: boolean;
   canWriteCalendar: boolean;
+  organizationTimezone: string;
+  todayIso: string;
 }

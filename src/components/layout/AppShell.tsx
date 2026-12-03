@@ -22,7 +22,11 @@ import {
 import { AiCopilotDrawer } from "@/features/ai-copilot/components/AiCopilotDrawer";
 import { logoutAction } from "@/features/iam/actions";
 import { PwaPushController } from "@/features/notifications/components/PwaPushController";
-import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  hasAnyPermission,
+  hasPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import type { AuthContext } from "@/shared/auth/session";
 import type { AiActionProposalRow } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
@@ -74,7 +78,7 @@ export function AppShell({ auth, initialProposals, children }: AppShellProps) {
   }, []);
 
   const visibleNavItems = CRM_NAV_ITEMS.filter((item) =>
-    hasPermission(auth, item.permission)
+    hasAnyPermission(auth, item.anyPermissions ?? [item.permission])
   );
   const canUseAi = hasPermission(auth, PERMISSIONS.AI_USE);
   const pendingProposalsCount = initialProposals.filter(

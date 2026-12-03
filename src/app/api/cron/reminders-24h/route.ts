@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { recordAuditLog } from "@/shared/audit";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
-import { formatDateTimeEs } from "@/shared/lib/format";
+import {
+  formatDateTimeInTimezone,
+  resolveOrganizationTimezone,
+} from "@/shared/lib/dates";
 import {
   dispatchOutboundWhatsAppReminder,
   isMessagingProviderConfigured,
@@ -119,23 +122,30 @@ async function handleRemindersCron(request: NextRequest) {
       continue;
     }
 
-    const [{ data: contact }, { data: channelConn }] = await Promise.all([
-      admin
-        .from("contacts")
-        .select("full_name, phone, whatsapp_id")
-        .eq("id", event.contact_id)
-        .eq("organization_id", event.organization_id)
-        .maybeSingle(),
-      admin
-        .from("channel_connections")
-        .select("external_account_id")
-        .eq("organization_id", event.organization_id)
-        .eq("provider", "zernio")
-        .eq("channel", "whatsapp")
-        .eq("status", "active")
-        .limit(1)
-        .maybeSingle(),
-    ]);
+    const [{ data: org }, { data: contact }, { data: channelConn }] =
+      await Promise.all([
+        admin
+          .from("organizations")
+          .select("timezone, default_region")
+          .eq("id", event.organization_id)
+          .maybeSingle(),
+        admin
+          .from("contacts")
+          .select("full_name, phone, whatsapp_id")
+          .eq("id", event.contact_id)
+          .eq("organization_id", event.organization_id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+        admin
+          .from("channel_connections")
+          .select("external_account_id")
+          .eq("organization_id", event.organization_id)
+          .eq("provider", "zernio")
+          .eq("channel", "whatsapp")
+          .eq("status", "active")
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
     const destination = contact?.whatsapp_id || contact?.phone;
     if (!contact || !destination) {
@@ -143,7 +153,13 @@ async function handleRemindersCron(request: NextRequest) {
       continue;
     }
 
-    const messageBody = `Hola ${contact.full_name}, te recordamos tu cita "${event.title}" programada para ${formatDateTimeEs(event.start_at)}. ¿Nos confirmas tu asistencia respondiendo este mensaje?`;
+    const orgTimezone = resolveOrganizationTimezone(
+      org?.timezone,
+      org?.default_region === "US" ? "US" : "AR"
+    );
+    const localStartLabel = formatDateTimeInTimezone(event.start_at, orgTimezone);
+
+    const messageBody = `Hola ${contact.full_name}, te recordamos tu cita "${event.title}" programada para ${localStartLabel}. ¿Nos confirmas tu asistencia respondiendo este mensaje?`;
 
     const dispatch = await dispatchOutboundWhatsAppReminder({
       organizationId: event.organization_id,
@@ -162,11 +178,12 @@ async function handleRemindersCron(request: NextRequest) {
       continue;
     }
 
-    // Marca idempotente en DB
+    // Marca idempotente con filtro explícito de organization_id
     await admin
       .from("calendar_events")
       .update({ reminder_24h_sent_at: new Date().toISOString() })
       .eq("id", event.id)
+      .eq("organization_id", event.organization_id)
       .is("reminder_24h_sent_at", null);
 
     await recordAuditLog(
@@ -179,6 +196,7 @@ async function handleRemindersCron(request: NextRequest) {
         entityId: event.id,
         metadata: {
           contact_id: event.contact_id,
+          timezone: orgTimezone,
           external_message_id: dispatch.externalMessageId ?? null,
         },
       },

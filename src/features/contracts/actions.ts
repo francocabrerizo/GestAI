@@ -32,7 +32,7 @@ export async function createContractAction(
   input: CreateContractInput
 ): Promise<LeaseActionResult<{ contractId: string }>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.LEASES_READ);
+  assertPermission(ctx, PERMISSIONS.LEASES_WRITE);
 
   const parsed = createContractSchema.safeParse(input);
   if (!parsed.success) {
@@ -46,6 +46,7 @@ export async function createContractAction(
   try {
     const contractId = await createContractRecord({
       organizationId: ctx.organization.id,
+      timezone: ctx.organization.timezone,
       actorUserId: ctx.user.id,
       propertyId: parsed.data.propertyId,
       tenantContactId: parsed.data.tenantContactId,
@@ -81,7 +82,7 @@ export async function applyContractAdjustmentAction(
   input: ApplyContractAdjustmentInput
 ): Promise<LeaseActionResult<{ previousRent: number; newRent: number }>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.LEASES_READ);
+  assertPermission(ctx, PERMISSIONS.LEASES_WRITE);
 
   const parsed = applyContractAdjustmentSchema.safeParse(input);
   if (!parsed.success) {
@@ -96,6 +97,7 @@ export async function applyContractAdjustmentAction(
   try {
     const result = await applyManualContractAdjustmentRecord({
       organizationId: ctx.organization.id,
+      timezone: ctx.organization.timezone,
       actorUserId: ctx.user.id,
       contractId: parsed.data.contractId,
       adjustmentPct: parsed.data.adjustmentPct,
@@ -121,7 +123,7 @@ export async function recordRentPaymentAction(input: {
   paymentMethod?: string;
 }): Promise<LeaseActionResult> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.LEASES_READ);
+  assertPermission(ctx, PERMISSIONS.LEASES_WRITE);
   assertPermission(ctx, PERMISSIONS.BILLING_WRITE);
 
   const parsed = recordRentPaymentSchema.safeParse(input);
@@ -166,7 +168,7 @@ export async function generateOwnerSettlementAction(
   }>
 > {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.LEASES_READ);
+  assertPermission(ctx, PERMISSIONS.LEASES_WRITE);
   assertPermission(ctx, PERMISSIONS.BILLING_WRITE);
 
   const parsed = generateOwnerSettlementSchema.safeParse(input);
@@ -182,6 +184,7 @@ export async function generateOwnerSettlementAction(
     const result = await generateOwnerSettlementRecord({
       organizationId: ctx.organization.id,
       organizationName: ctx.organization.name,
+      timezone: ctx.organization.timezone,
       actorUserId: ctx.user.id,
       contractId: parsed.data.contractId,
       periodMonth: parsed.data.periodMonth,
@@ -222,7 +225,7 @@ export async function recordTenantSurveyAction(input: {
   feedback?: string;
 }): Promise<LeaseActionResult> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.LEASES_READ);
+  assertPermission(ctx, PERMISSIONS.LEASES_WRITE);
 
   const parsed = recordTenantSurveySchema.safeParse(input);
   if (!parsed.success) {

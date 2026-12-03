@@ -1,7 +1,10 @@
 import { Lock } from "lucide-react";
 import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
-import { formatSpanishLongDate, getTodayIsoDate } from "@/shared/lib/format";
+import {
+  formatLongDateInTimezone,
+  getOrgTodayIsoDate,
+} from "@/shared/lib/dates";
 import {
   getDashboardMetrics,
   getDashboardReferenceCatalog,
@@ -32,14 +35,15 @@ export async function DashboardView() {
   }
 
   const now = new Date();
-  const todayIso = getTodayIsoDate(now);
-  const todayLabel = formatSpanishLongDate(now);
+  const todayIso = getOrgTodayIsoDate(auth.organization.timezone, now);
+  const todayLabel = formatLongDateInTimezone(auth.organization.timezone, now);
 
   const [metrics, pendingTasks, dailyScheduleItems, catalog] =
     await Promise.all([
       getDashboardMetrics(
         auth.organization.id,
-        auth.organization.defaultCurrency
+        auth.organization.defaultCurrency,
+        auth.organization.timezone
       ),
       listPendingTasks(auth.organization.id),
       listTodayDailyScheduleItems(auth.organization.id, todayIso),

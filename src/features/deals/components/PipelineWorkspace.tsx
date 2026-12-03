@@ -1,5 +1,9 @@
 import { Lock } from "lucide-react";
-import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  hasAnyPermission,
+  hasPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import { getPipelineWorkspaceData } from "../repository";
 import { PipelineClientView } from "./PipelineClientView";
@@ -7,7 +11,9 @@ import { PipelineClientView } from "./PipelineClientView";
 export async function PipelineWorkspace() {
   const auth = await getAuthContext();
 
-  if (!hasPermission(auth, PERMISSIONS.DEALS_READ)) {
+  if (
+    !hasAnyPermission(auth, [PERMISSIONS.DEALS_READ, PERMISSIONS.DEALS_WRITE])
+  ) {
     return (
       <div className="mx-auto max-w-xl rounded-3xl border border-zinc-200/70 bg-white p-8 text-center dark:border-white/[0.06] dark:bg-[#111313]">
         <Lock className="mx-auto h-6 w-6 text-zinc-400" />
@@ -22,10 +28,12 @@ export async function PipelineWorkspace() {
     );
   }
 
-  const data = await getPipelineWorkspaceData(
-    auth.organization.id,
-    auth.organization.defaultCurrency
-  );
+  const data = await getPipelineWorkspaceData({
+    organizationId: auth.organization.id,
+    defaultCurrency: auth.organization.defaultCurrency,
+    timezone: auth.organization.timezone,
+    canWrite: hasPermission(auth, PERMISSIONS.DEALS_WRITE),
+  });
 
   return <PipelineClientView data={data} />;
 }

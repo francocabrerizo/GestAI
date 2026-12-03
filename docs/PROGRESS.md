@@ -1,6 +1,6 @@
 # Progreso del Proyecto — GestAI
 
-- **Fase actual:** **GestAI v1 COMPLETADO 100%** (Paso 0 + Fases 1 a 8 verificadas con 0 errores)
+- **Fase actual:** **GestAI v1 COMPLETADO + Auditoría de Hardening Pre-QA 100% APROBADA** (Paso 0 + Fases 1 a 8 + Hardening Post-Fase 8 verificados con 0 errores y 13/13 tests Vitest)
 - **Fases completadas:**
   - **Paso 0 — Bugfix `Date.now()` en Next.js 16.5:** Desactivados `cacheComponents` y `partialPrefetching` en `next.config.ts` para renderizado dinámico por sesión (`ƒ`) en el árbol `(crm)`. Verificado con `tsc` y `build` (0 errores).
   - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
@@ -29,7 +29,14 @@
     - Integrada capa LLM agnóstica exclusiva de servidor (`src/shared/ai/provider.ts` con Vercel AI SDK -> Google Gemini / OpenAI), 6 herramientas reales bajo RLS (`src/shared/ai/tools.ts`), auto-respuesta controlada en Zernio (`src/shared/ai/inbound-responder.ts`) y aprobación humana obligatoria en `ai_action_proposals` para todas las escrituras CRM. Verificado con `tsc`, `lint` y `build` (0 errores).
   - **Fase 8 — Dashboard KPIs Reales (`/`), PWA + Web Push + Navegación Móvil y Preparación VPS:**
     - Conectados los 3 KPIs reales del Dashboard (`contracts` + `financial_entries` multi-moneda sin mezclar USD/ARS).
-    - Agregados PWA (`src/app/manifest.ts`, `public/sw.js`, íconos SVG), suscripción Web Push (`push_subscriptions`), barra móvil inferior (Dashboard/Chat/Propiedades/Calendario), `/api/health`, exclusión de proxy para webhooks/crons/health/PWA, `Dockerfile` multi-stage standalone, `.dockerignore` y `.env.example` completo. Verificado con auditoría de seguridad + `tsc`, `lint` y `build` (0 errores, 23/23 rutas).
+    - Agregados PWA (`src/app/manifest.ts`, `public/sw.js`), suscripción Web Push (`push_subscriptions`), barra móvil inferior (Dashboard/Chat/Propiedades/Calendario), `/api/health`, exclusión de proxy para webhooks/crons/health/PWA, `Dockerfile` multi-stage standalone, `.dockerignore` y `.env.example` completo. Verificado con auditoría de seguridad + `tsc`, `lint` y `build` (0 errores, 23/23 rutas).
+  - **Auditoría de Seguridad y Hardening Pre-QA (Post-Fase 8):**
+    - Aislamiento multi-tenant estricto (`.eq("organization_id", ...)`) verificado y reforzado en el 100% de las consultas/updates `service_role` (`inbound-responder.ts`, `ingestion.ts`, `/api/cron/reminders-24h`, `/api/cron/tenant-surveys`), con rate-limit por conversación (`AI_AUTO_REPLY_MAX_PER_HOUR`) y respeto a `organizations.business_hours` + `organizations.timezone`.
+    - RBAC granular completado (`deals:write`, `leases:write`, `chat:read`, `maintenance:read`) bloqueando mutaciones en roles solo-lectura en servidor y UI.
+    - Centralización de fechas/meses por zona horaria de la organización (`src/shared/lib/dates.ts`) eliminando el bug de salto de día/mes UTC a las 21:00 ART.
+    - Integridad financiera en centavos enteros (`contracts/domain.ts`) e idempotencia mensual contra cobros/liquidaciones duplicados (`contracts/repository.ts`).
+    - Íconos PWA PNG reales (`icon-192.png`, `icon-512.png`, `apple-touch-icon.png`) y emisor server-side Web Push (`src/shared/notifications/push.ts`) conectado a mensajes entrantes y nuevas propuestas IA.
+    - Suite automatizada Vitest (`src/features/contracts/domain.test.ts` + `src/shared/lib/dates.test.ts`) con 13/13 tests en verde. Verificado con `vitest`, `tsc`, `lint` y `build` (0 errores).
 - **Migraciones aplicadas vía Supabase CLI:**
   - `20261203152000_gestai_v1_schema_rls.sql`
 - **Estado de simulaciones / pendientes (cero mock data — solo credenciales externas opcionales para activar integraciones de terceros):**

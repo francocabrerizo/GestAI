@@ -6,6 +6,7 @@ import {
   type DealRow,
   type DealStage,
 } from "@/shared/db/types";
+import { getOrgTodayIsoDate } from "@/shared/lib/dates";
 import {
   normalizeDealStage,
   normalizeDealStatus,
@@ -14,10 +15,13 @@ import {
   type PipelineWorkspaceData,
 } from "./domain";
 
-export async function getPipelineWorkspaceData(
-  organizationId: string,
-  defaultCurrency: Currency
-): Promise<PipelineWorkspaceData> {
+export async function getPipelineWorkspaceData(params: {
+  organizationId: string;
+  defaultCurrency: Currency;
+  timezone: string;
+  canWrite: boolean;
+}): Promise<PipelineWorkspaceData> {
+  const { organizationId, defaultCurrency, timezone, canWrite } = params;
   const supabase = await createServerSupabaseClient();
 
   const [dealsRes, contactsRes, propertiesRes, membersRes, conversationsRes] =
@@ -166,6 +170,9 @@ export async function getPipelineWorkspaceData(
       secondary: a.email,
     })),
     defaultCurrency,
+    organizationTimezone: timezone,
+    todayIso: getOrgTodayIsoDate(timezone),
+    canWrite,
   };
 }
 

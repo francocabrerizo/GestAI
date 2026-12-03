@@ -215,3 +215,43 @@ Documento acumulativo de trazabilidad técnica, archivos modificados, seguridad 
   - `CRON_SECRET` para disparar los crons en VPS/Coolify.
   - `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
 - **Validación técnica:** `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas compiladas con `output: "standalone"`).
+
+---
+
+## Auditoría de Hardening Post-Fase 8
+
+- **Estado:** Completada 100% (6/6 ejes auditados, corregidos y verificados; migración aplicada `20261203152000_gestai_v1_schema_rls.sql` **sin modificaciones**).
+- **Hallazgos críticos detectados y remediaciones aplicadas:**
+  1. **Aislamiento Multi-Tenant en `service_role` + Rate-Limit & Horarios IA (CRÍTICO):**
+     - **Hallazgos corregidos:**
+       - `src/app/api/cron/tenant-surveys/route.ts`: la consulta a `contacts` por `tenant_contact_id` omitía `.eq("organization_id", survey.organization_id)` y `.is("deleted_at", null)`, y el `update` sobre `tenant_surveys` omitía `.eq("organization_id", ...)`. Corregido + verificación de vigencia del contrato (`active`/`expiring` y no soft-deleted; si el contrato fue rescindido o borrado la encuesta pasa a `expired`).
+       - `src/shared/ai/inbound-responder.ts`: los `update` sobre `conversations` omitían `.eq("organization_id", params.organizationId)` y la consulta de propiedad omitía `.is("deleted_at", null)`. Corregido en el 100% de las lecturas y escrituras admin.
+       - `src/shared/messaging/ingestion.ts`: agregado `.eq("organization_id", organizationId)` al `update` de `conversations` y `.eq("provider", event.provider)` al `update` de `webhook_events`.
+       - `src/app/api/cron/reminders-24h/route.ts`: agregado `.eq("organization_id", event.organization_id)` al `update` idempotente de `calendar_events` y `.is("deleted_at", null)` en `contacts`.
+     - **Rate-limit defensivo y respeto a horarios comerciales:** `inbound-responder.ts` ahora verifica `organizations.ai_auto_reply_enabled`, evalúa `organizations.business_hours` en la zona horaria real `organizations.timezone` (vía `evaluateBusinessHoursForAi` en `src/shared/lib/dates.ts`), y aplica un tope configurable por conversación (`AI_AUTO_REPLY_MAX_PER_HOUR`, default `5` respuestas IA/hora consultando `messages`, registrando `ai_agent.auto_reply_rate_limited` en `audit_logs`).
+  2. **Completitud RBAC en mutaciones y permisos granulares (CRÍTICO):**
+     - Agregados los permisos faltantes al catálogo oficial en `src/shared/auth/permissions.ts` (y expuestos automáticamente en la matriz de roles de `/team`): `deals:write`, `leases:write`, `chat:read` y `maintenance:read`.
+     - Endurecidas todas las Server Actions para que ningún rol `:read` pueda mutar datos:
+       - `src/features/deals/actions.ts` -> todas las mutaciones exigen `deals:write`.
+       - `src/features/contracts/actions.ts` -> todas las mutaciones exigen `leases:write` (y `billing:write` adicional para cobros y liquidaciones).
+       - `src/features/maintenance/actions.ts`, `src/features/chat/actions.ts`, `src/features/properties/actions.ts`, `src/features/contacts/actions.ts`, `src/features/billing/actions.ts`, `src/features/calendar/actions.ts` y `src/features/ai-copilot/actions.ts` -> verificados 100% con permisos granulares `:write` en mutaciones.
+     - Actualizados `navigation.ts`, `AppShell.tsx` y los workspaces (`PipelineWorkspace`, `LeasesWorkspace`, `ChatWorkspace`, `MaintenanceWorkspace`, `BillingWorkspace`, `CalendarOverview`, `PropertiesWorkspace`, `ContactsWorkspace`) con `hasAnyPermission([READ, WRITE])` y ocultamiento limpio de controles de escritura cuando el usuario posee únicamente permiso `:read`.
+  3. **Fechas y meses en zona horaria de la organización (ALTO):**
+     - Creado módulo centralizado `src/shared/lib/dates.ts` (`resolveOrganizationTimezone`, `getOrgDateParts`, `getOrgTodayIsoDate`, `getOrgCurrentMonthIso`, `getOrgPeriodMonthDate`, `extractIsoDateInTimezone`, `extractTimeInTimezone`, `formatLongDateInTimezone`, `formatDateTimeInTimezone`, `localDateTimeToUtcIso`, `addMonthsToIsoDate`, `shiftIsoDateDays`, `evaluateBusinessHoursForAi`).
+     - Expuesto `auth.organization.timezone` en `src/shared/auth/session.ts` y persistido automáticamente en `onboardBrokerTenant` (`AR` -> `America/Argentina/Buenos_Aires`, `US` -> `America/New_York`).
+     - Eliminado el bug de salto de día/mes UTC a las 21:00 ART (00:00 UTC) reemplazando `toISOString().slice(0, 10)` / `slice(0, 7)` y `new Date("YYYY-MM-DDTHH:MM")` en `dashboard`, `deals`, `calendar`, `contracts`, `chat`, `maintenance`, `billing`, `ai-copilot`, `src/shared/ai/tools.ts`, `/api/cron/reminders-24h` y `/api/cron/tenant-surveys`.
+  4. **Integridad financiera e idempotencia mensual (ALTO):**
+     - `src/features/contracts/domain.ts`: reescrita la aritmética monetaria en centavos enteros (`toCents`, `fromCents`, `roundMoney`, `applyPercentageInCents` en puntos básicos con redondeo *half-away-from-zero*) eliminando deriva IEEE-754 en `calculateOwnerSettlement` (`Alquiler - Comisión % - Gastos = Neto`) y `calculateAdjustedRent` (`ICL`/`IPC`).
+     - `src/features/contracts/repository.ts`: agregada validación estricta de idempotencia mensual tanto en `recordRentPaymentRecord` (`entry_type = 'rent_income'`) como en `generateOwnerSettlementRecord` (`entry_type = 'owner_settlement'`), bloqueando duplicados para el mismo `(organization_id, contract_id, period_month)` cuando `status <> 'canceled'`.
+  5. **Íconos PWA PNG reales (iOS/Android) y Emisor Server-Side de Web Push (MEDIO):**
+     - Generados íconos PNG RGBA reales de marca GestAI (opacos, maskable-safe y anti-aliased): `public/icons/icon-192.png` (192x192), `public/icons/icon-512.png` (512x512) y `public/icons/apple-touch-icon.png` (180x180).
+     - Actualizados `src/app/manifest.ts`, `src/app/layout.tsx` y `public/sw.js` para referenciar exclusivamente los `.png`.
+     - Implementado emisor server-side `src/shared/notifications/push.ts` con `web-push` (exports nombrados ESM `setVapidDetails`/`sendNotification`), aislamiento estricto por `organization_id`, desactivación automática de endpoints expirados (`404`/`410`) y degradación honesta sin claves VAPID. Conectado de forma no bloqueante a mensajes entrantes (`src/shared/messaging/ingestion.ts`) y nuevas propuestas de Gest AI (`src/shared/ai/tools.ts` y `src/features/ai-copilot/repository.ts`).
+  6. **Suite mínima de tests automatizados (Vitest):**
+     - Instalado `vitest` (`vitest.config.ts` + script `npm test`) y creadas las suites `src/features/contracts/domain.test.ts` (7 tests) y `src/shared/lib/dates.test.ts` (6 tests), cubriendo aritmética exacta en centavos, liquidaciones, ajustes ICL/IPC, salto de día/mes 21:00 ART / 00:00 UTC, DST en `America/New_York` y `evaluateBusinessHoursForAi`.
+- **Archivos creados y modificados:**
+  - Nuevos: `src/shared/lib/dates.ts`, `src/shared/lib/dates.test.ts`, `src/features/contracts/domain.test.ts`, `src/shared/notifications/push.ts`, `vitest.config.ts`, `public/icons/icon-192.png`, `public/icons/icon-512.png`, `public/icons/apple-touch-icon.png`
+  - Hardening `service_role` & IA: `src/shared/ai/inbound-responder.ts`, `src/shared/ai/tools.ts`, `src/shared/messaging/ingestion.ts`, `src/app/api/cron/reminders-24h/route.ts`, `src/app/api/cron/tenant-surveys/route.ts`
+  - RBAC, Timezone & Módulos: `src/shared/auth/permissions.ts`, `src/shared/auth/session.ts`, `src/features/iam/repository.ts`, `src/components/layout/navigation.ts`, `src/components/layout/AppShell.tsx`, `src/features/dashboard/*`, `src/features/deals/*`, `src/features/calendar/*`, `src/features/contracts/*`, `src/features/chat/*`, `src/features/maintenance/*`, `src/features/billing/*`, `src/features/ai-copilot/*`, `src/features/properties/components/PropertiesWorkspace.tsx`, `src/features/contacts/components/ContactsWorkspace.tsx`
+  - PWA & Config: `src/app/manifest.ts`, `src/app/layout.tsx`, `public/sw.js`, `package.json`, `.env.example`, `docs/PHASE_CHANGELOG.md`, `docs/PROGRESS.md`
+- **Validación técnica final:** `npx vitest run` (**13/13 tests en verde**), `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas compiladas con `output: "standalone"`).

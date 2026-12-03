@@ -8,6 +8,11 @@ import {
   type TaskRow,
 } from "@/shared/db/types";
 import {
+  getOrgCurrentMonthIso,
+  getOrgPeriodMonthDate,
+  resolveOrganizationTimezone,
+} from "@/shared/lib/dates";
+import {
   computeCollectionProgress,
   sortDailyScheduleItems,
   sortTasksByPriority,
@@ -92,18 +97,25 @@ export async function getDashboardReferenceCatalog(
  */
 export async function getDashboardMetrics(
   orgId: string,
-  fallbackCurrency: Currency = "USD"
+  fallbackCurrency: Currency = "USD",
+  timezone?: string
 ): Promise<DashboardMetrics> {
   const supabase = await createServerSupabaseClient();
-  const currentMonthIso = new Date().toISOString().slice(0, 7);
-  const currentPeriodDate = `${currentMonthIso}-01`;
 
-  const [orgRes, contractsRes, rentEntriesRes] = await Promise.all([
-    supabase
-      .from("organizations")
-      .select("id, default_currency")
-      .eq("id", orgId)
-      .maybeSingle(),
+  const orgRes = await supabase
+    .from("organizations")
+    .select("id, default_currency, default_region, timezone")
+    .eq("id", orgId)
+    .maybeSingle();
+
+  const resolvedTimezone = resolveOrganizationTimezone(
+    timezone ?? orgRes.data?.timezone,
+    orgRes.data?.default_region === "US" ? "US" : "AR"
+  );
+  const currentMonthIso = getOrgCurrentMonthIso(resolvedTimezone);
+  const currentPeriodDate = getOrgPeriodMonthDate(resolvedTimezone);
+
+  const [contractsRes, rentEntriesRes] = await Promise.all([
     supabase
       .from("contracts")
       .select("id, property_id, monthly_rent, currency")

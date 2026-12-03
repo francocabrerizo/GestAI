@@ -43,6 +43,7 @@ export async function createAiProposalAction(input: {
     const turn = await runGestAiCopilotTurn({
       organizationId: ctx.organization.id,
       organizationName: ctx.organization.name,
+      timezone: ctx.organization.timezone,
       userId: ctx.user.id,
       userName: ctx.user.fullName,
       pathname: parsed.data.pathname,
@@ -114,6 +115,7 @@ export async function approveAiProposalAction(
       organizationId: ctx.organization.id,
       userId: ctx.user.id,
       existing,
+      timezone: ctx.organization.timezone,
     });
 
     revalidatePath("/", "layout");

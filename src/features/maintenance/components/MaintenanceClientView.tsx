@@ -16,7 +16,8 @@ import {
 } from "lucide-react";
 import type { Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
-import { formatDateTimeEs, formatMoney } from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
 import {
   createServiceReviewAction,
   createWorkOrderAction,
@@ -206,14 +207,16 @@ export function MaintenanceClientView({ data }: MaintenanceClientViewProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCreateModalOpen(true)}
-          className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-        >
-          <Plus className="h-4 w-4" />
-          Nueva orden de trabajo
-        </button>
+        {data.canWrite ? (
+          <button
+            type="button"
+            onClick={() => setCreateModalOpen(true)}
+            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva orden de trabajo
+          </button>
+        ) : null}
       </header>
 
       {/* Filters & quick counters */}
@@ -335,7 +338,11 @@ export function MaintenanceClientView({ data }: MaintenanceClientViewProps) {
                       </div>
                     ) : null}
                     <p className="font-mono text-[11px] text-zinc-400">
-                      Creada: {formatDateTimeEs(order.createdAt)}
+                      Creada:{" "}
+                      {formatDateTimeInTimezone(
+                        order.createdAt,
+                        data.organizationTimezone
+                      )}
                     </p>
                   </div>
 
@@ -349,55 +356,59 @@ export function MaintenanceClientView({ data }: MaintenanceClientViewProps) {
                 </div>
 
                 {/* Action row */}
-                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-200/70 pt-3 dark:border-white/[0.06]">
-                  {order.status === "open" || order.status === "scheduled" ? (
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => handleQuickStatus(order.id, "in_progress")}
-                      className="h-8 rounded-full border border-zinc-200/80 px-3 text-[11px] font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:text-zinc-200"
-                    >
-                      Iniciar trabajo
-                    </button>
-                  ) : null}
+                {data.canWrite ? (
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-200/70 pt-3 dark:border-white/[0.06]">
+                    {order.status === "open" || order.status === "scheduled" ? (
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() =>
+                          handleQuickStatus(order.id, "in_progress")
+                        }
+                        className="h-8 rounded-full border border-zinc-200/80 px-3 text-[11px] font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:text-zinc-200"
+                      >
+                        Iniciar trabajo
+                      </button>
+                    ) : null}
 
-                  {order.status !== "completed" &&
-                  order.status !== "canceled" ? (
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => {
-                        setCompleteOrder(order);
-                        setActualCostInput(
-                          order.estimatedCost !== null
-                            ? String(order.estimatedCost)
-                            : ""
-                        );
-                      }}
-                      className="inline-flex h-8 items-center gap-1 rounded-full bg-emerald-500 px-3 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Completar y pasar a caja
-                    </button>
-                  ) : null}
+                    {order.status !== "completed" &&
+                    order.status !== "canceled" ? (
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => {
+                          setCompleteOrder(order);
+                          setActualCostInput(
+                            order.estimatedCost !== null
+                              ? String(order.estimatedCost)
+                              : ""
+                          );
+                        }}
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-emerald-500 px-3 text-[11px] font-semibold text-zinc-950 hover:bg-emerald-400"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Completar y pasar a caja
+                      </button>
+                    ) : null}
 
-                  {order.status === "completed" &&
-                  order.assignedMemberId &&
-                  order.reviewScore === null ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReviewOrder(order);
-                        setReviewScore(9);
-                        setReviewComment("");
-                      }}
-                      className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-3 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                    >
-                      <Star className="h-3.5 w-3.5" />
-                      Calificar técnico (1–10)
-                    </button>
-                  ) : null}
-                </div>
+                    {order.status === "completed" &&
+                    order.assignedMemberId &&
+                    order.reviewScore === null ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReviewOrder(order);
+                          setReviewScore(9);
+                          setReviewComment("");
+                        }}
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-3 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <Star className="h-3.5 w-3.5" />
+                        Calificar técnico (1–10)
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </article>
             );
           })}

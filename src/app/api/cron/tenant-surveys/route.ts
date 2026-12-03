@@ -3,6 +3,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { recordAuditLog } from "@/shared/audit";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import {
+  addMonthsToIsoDate,
+  getOrgTodayIsoDate,
+  localDateTimeToUtcIso,
+  resolveOrganizationTimezone,
+} from "@/shared/lib/dates";
+import {
   dispatchOutboundWhatsAppReminder,
   isMessagingProviderConfigured,
 } from "@/shared/messaging/reminder-dispatcher";
@@ -45,7 +51,8 @@ async function handleTenantSurveysCron(request: NextRequest) {
   }
 
   const admin = createAdminSupabaseClient();
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
 
   const { data: dueSurveys, error } = await admin
     .from("tenant_surveys")
@@ -86,22 +93,51 @@ async function handleTenantSurveysCron(request: NextRequest) {
 
   let sent = 0;
   for (const survey of candidates) {
-    const [{ data: tenant }, { data: waConn }] = await Promise.all([
-      admin
-        .from("contacts")
-        .select("full_name, phone, whatsapp_id")
-        .eq("id", survey.tenant_contact_id)
-        .maybeSingle(),
-      admin
-        .from("channel_connections")
-        .select("external_account_id")
+    const [{ data: org }, { data: contract }, { data: tenant }, { data: waConn }] =
+      await Promise.all([
+        admin
+          .from("organizations")
+          .select("timezone, default_region")
+          .eq("id", survey.organization_id)
+          .maybeSingle(),
+        admin
+          .from("contracts")
+          .select("id, status")
+          .eq("id", survey.contract_id)
+          .eq("organization_id", survey.organization_id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+        admin
+          .from("contacts")
+          .select("full_name, phone, whatsapp_id")
+          .eq("id", survey.tenant_contact_id)
+          .eq("organization_id", survey.organization_id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+        admin
+          .from("channel_connections")
+          .select("external_account_id")
+          .eq("organization_id", survey.organization_id)
+          .eq("provider", "zernio")
+          .eq("channel", "whatsapp")
+          .eq("status", "active")
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+    // No enviar encuestas de contratos terminados/vencidos o borrados
+    if (
+      !contract ||
+      (contract.status !== "active" && contract.status !== "expiring")
+    ) {
+      await admin
+        .from("tenant_surveys")
+        .update({ status: "expired" })
+        .eq("id", survey.id)
         .eq("organization_id", survey.organization_id)
-        .eq("provider", "zernio")
-        .eq("channel", "whatsapp")
-        .eq("status", "active")
-        .limit(1)
-        .maybeSingle(),
-    ]);
+        .eq("status", "scheduled");
+      continue;
+    }
 
     const destination = tenant?.whatsapp_id || tenant?.phone;
     if (!tenant || !destination) continue;
@@ -120,17 +156,28 @@ async function handleTenantSurveysCron(request: NextRequest) {
       .from("tenant_surveys")
       .update({ status: "sent", sent_at: nowIso })
       .eq("id", survey.id)
+      .eq("organization_id", survey.organization_id)
       .eq("status", "scheduled");
 
-    // Programar la próxima encuesta trimestral (+3 meses)
-    const nextDate = new Date();
-    nextDate.setMonth(nextDate.getMonth() + 3);
+    // Programar la próxima encuesta trimestral (+3 meses) usando la zona horaria real de la organización
+    const orgTimezone = resolveOrganizationTimezone(
+      org?.timezone,
+      org?.default_region === "US" ? "US" : "AR"
+    );
+    const todayLocal = getOrgTodayIsoDate(orgTimezone, now);
+    const nextLocalDate = addMonthsToIsoDate(todayLocal, 3);
+    const nextScheduledUtc = localDateTimeToUtcIso(
+      nextLocalDate,
+      "11:00",
+      orgTimezone
+    );
+
     await admin.from("tenant_surveys").insert({
       organization_id: survey.organization_id,
       contract_id: survey.contract_id,
       tenant_contact_id: survey.tenant_contact_id,
-      period_label: `Trimestre ${nextDate.toISOString().slice(0, 7)}`,
-      scheduled_send_at: nextDate.toISOString(),
+      period_label: `Trimestre ${nextLocalDate.slice(0, 7)}`,
+      scheduled_send_at: nextScheduledUtc,
       status: "scheduled",
     });
 
@@ -144,6 +191,7 @@ async function handleTenantSurveysCron(request: NextRequest) {
         entityId: survey.id,
         metadata: {
           contract_id: survey.contract_id,
+          timezone: orgTimezone,
           external_message_id: dispatch.externalMessageId ?? null,
         },
       },

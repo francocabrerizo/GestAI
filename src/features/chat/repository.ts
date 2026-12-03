@@ -1,7 +1,10 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import { normalizeCurrency } from "@/shared/db/types";
-import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  getOrgTodayIsoDate,
+  localDateTimeToUtcIso,
+} from "@/shared/lib/dates";
 import {
   isZernioConfigured,
   isZernioWebhookSecretConfigured,
@@ -22,8 +25,10 @@ import {
 
 export async function getChatWorkspaceData(params: {
   organizationId: string;
+  canWrite: boolean;
   canManageChannels: boolean;
   canWriteCalendar: boolean;
+  timezone: string;
 }): Promise<ChatWorkspaceData> {
   const supabase = await createServerSupabaseClient();
 
@@ -198,8 +203,11 @@ export async function getChatWorkspaceData(params: {
     })),
     zernioConfigured: isZernioConfigured(),
     zernioWebhookConfigured: isZernioWebhookSecretConfigured(),
+    canWrite: params.canWrite,
     canManageChannels: params.canManageChannels,
     canWriteCalendar: params.canWriteCalendar,
+    organizationTimezone: params.timezone,
+    todayIso: getOrgTodayIsoDate(params.timezone),
   };
 }
 
@@ -577,6 +585,7 @@ export async function scheduleVisitFromConversationRecord(params: {
   endTime: string;
   propertyId?: string;
   reminder24hEnabled: boolean;
+  timezone: string;
 }): Promise<{ eventId: string; dealAdvanced: boolean }> {
   const supabase = await createServerSupabaseClient();
 
@@ -593,8 +602,16 @@ export async function scheduleVisitFromConversationRecord(params: {
 
   const effectivePropertyId = params.propertyId ?? conv.property_id ?? null;
   const effectiveAssignee = conv.assigned_to ?? params.actorUserId;
-  const startAt = new Date(`${params.date}T${params.startTime}:00`).toISOString();
-  const endAt = new Date(`${params.date}T${params.endTime}:00`).toISOString();
+  const startAt = localDateTimeToUtcIso(
+    params.date,
+    params.startTime,
+    params.timezone
+  );
+  const endAt = localDateTimeToUtcIso(
+    params.date,
+    params.endTime,
+    params.timezone
+  );
 
   const { data: event, error: eventErr } = await supabase
     .from("calendar_events")
@@ -644,7 +661,7 @@ export async function scheduleVisitFromConversationRecord(params: {
     }
   }
 
-  if (params.date === getTodayIsoDate()) {
+  if (params.date === getOrgTodayIsoDate(params.timezone)) {
     await supabase.from("daily_schedule_items").insert({
       organization_id: params.organizationId,
       assigned_to: effectiveAssignee,

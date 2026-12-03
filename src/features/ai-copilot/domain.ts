@@ -8,7 +8,14 @@ import type {
   PropertyOperationType,
   TaskPriority,
 } from "@/shared/db/types";
-import { formatDateTimeEs, getTodayIsoDate } from "@/shared/lib/format";
+import {
+  DEFAULT_TIMEZONE,
+  formatDateTimeInTimezone,
+  getOrgDateParts,
+  getOrgTodayIsoDate,
+  localDateTimeToUtcIso,
+  shiftIsoDateDays,
+} from "@/shared/lib/dates";
 
 export interface ConflictSummary {
   id: string;
@@ -149,52 +156,52 @@ const WEEKDAY_MAP: Record<string, number> = {
   sábado: 6,
 };
 
-function resolveTargetDate(lowerPrompt: string, now: Date): Date {
-  const base = new Date(now);
-  base.setSeconds(0, 0);
+function resolveTargetIsoDate(
+  lowerPrompt: string,
+  timezone: string,
+  now: Date
+): string {
+  const parts = getOrgDateParts(timezone, now);
 
   if (
     lowerPrompt.includes("pasado mañana") ||
     lowerPrompt.includes("pasado manana")
   ) {
-    base.setDate(base.getDate() + 2);
-    return base;
+    return shiftIsoDateDays(parts.isoDate, 2);
   }
 
   if (lowerPrompt.includes("mañana") || lowerPrompt.includes("manana")) {
-    base.setDate(base.getDate() + 1);
-    return base;
+    return shiftIsoDateDays(parts.isoDate, 1);
   }
 
   if (lowerPrompt.includes("hoy")) {
-    return base;
+    return parts.isoDate;
   }
 
   for (const [dayName, targetDow] of Object.entries(WEEKDAY_MAP)) {
     if (lowerPrompt.includes(dayName)) {
-      const currentDow = base.getDay();
-      let delta = (targetDow - currentDow + 7) % 7;
+      let delta = (targetDow - parts.weekdayIndex + 7) % 7;
       if (delta === 0) delta = 7;
-      base.setDate(base.getDate() + delta);
-      return base;
+      return shiftIsoDateDays(parts.isoDate, delta);
     }
   }
 
   const explicitDate = lowerPrompt.match(/\b(\d{1,2})\/(\d{1,2})\b/);
   if (explicitDate) {
     const day = Number(explicitDate[1]);
-    const month = Number(explicitDate[2]) - 1;
-    if (day >= 1 && day <= 31 && month >= 0 && month <= 11) {
-      base.setMonth(month, day);
-      if (base.getTime() < now.getTime() - 24 * 60 * 60 * 1000) {
-        base.setFullYear(base.getFullYear() + 1);
+    const month = Number(explicitDate[2]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      let year = parts.year;
+      const candidate = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const yesterday = shiftIsoDateDays(parts.isoDate, -1);
+      if (candidate < yesterday) {
+        year += 1;
       }
-      return base;
+      return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     }
   }
 
-  base.setDate(base.getDate() + 1);
-  return base;
+  return shiftIsoDateDays(parts.isoDate, 1);
 }
 
 function resolveTime(
@@ -291,6 +298,7 @@ function cleanPromptTitle(prompt: string): string {
 export function parseSchedulingPrompt(
   prompt: string,
   pathname: string,
+  timezone: string = DEFAULT_TIMEZONE,
   now: Date = new Date()
 ): ParsedProposalIntent {
   const lower = prompt.toLowerCase();
@@ -299,11 +307,12 @@ export function parseSchedulingPrompt(
 
   const eventType = inferEventType(lower);
   const title = cleanPromptTitle(prompt);
+  const nowParts = getOrgDateParts(timezone, now);
 
   if (isDailyScheduleIntent) {
     const time = resolveTime(
       lower,
-      Math.min(Math.max(now.getHours() + 1, 9), 19)
+      Math.min(Math.max(nowParts.hour + 1, 9), 19)
     );
     const scheduledTime = `${String(time.hour).padStart(2, "0")}:${String(
       time.minute
@@ -316,17 +325,19 @@ export function parseSchedulingPrompt(
       eventType,
       startAt: now,
       endAt: new Date(now.getTime() + 30 * 60 * 1000),
-      scheduledDate: getTodayIsoDate(now),
+      scheduledDate: nowParts.isoDate,
       scheduledTime,
     };
   }
 
-  const targetDate = resolveTargetDate(lower, now);
+  const targetDateIso = resolveTargetIsoDate(lower, timezone, now);
   const time = resolveTime(lower, 11);
   const durationMinutes = resolveDurationMinutes(lower);
+  const hhmm = `${String(time.hour).padStart(2, "0")}:${String(
+    time.minute
+  ).padStart(2, "0")}`;
 
-  const startAt = new Date(targetDate);
-  startAt.setHours(time.hour, time.minute, 0, 0);
+  const startAt = new Date(localDateTimeToUtcIso(targetDateIso, hhmm, timezone));
   const endAt = new Date(startAt.getTime() + durationMinutes * 60 * 1000);
 
   return {
@@ -336,10 +347,8 @@ export function parseSchedulingPrompt(
     eventType,
     startAt,
     endAt,
-    scheduledDate: getTodayIsoDate(startAt),
-    scheduledTime: `${String(time.hour).padStart(2, "0")}:${String(
-      time.minute
-    ).padStart(2, "0")}:00`,
+    scheduledDate: targetDateIso,
+    scheduledTime: `${hhmm}:00`,
   };
 }
 
@@ -348,23 +357,26 @@ export function buildCalendarProposalReasoning(params: {
   endAtIso: string;
   conflicts: ConflictSummary[];
   pathname: string;
+  timezone?: string;
 }): string {
+  const tz = params.timezone ?? DEFAULT_TIMEZONE;
   const routeLabel = getRouteContextLabel(params.pathname);
-  const slotLabel = formatDateTimeEs(params.startAtIso);
+  const slotLabel = formatDateTimeInTimezone(params.startAtIso, tz);
 
   if (params.conflicts.length === 0) {
     return `Verifiqué el calendario real desde ${routeLabel}: la franja del ${slotLabel} está disponible sin superposiciones. Al aprobar se creará el evento con recordatorio automático de 24h activado.`;
   }
 
   const conflictTitles = params.conflicts
-    .map((c) => `"${c.title}" (${formatDateTimeEs(c.start_at)})`)
+    .map((c) => `"${c.title}" (${formatDateTimeInTimezone(c.start_at, tz)})`)
     .join(", ");
 
   return `Detecté ${params.conflicts.length} choque(s) real(es) en tu calendario para el ${slotLabel}: ${conflictTitles}. Puedes rechazar esta propuesta y pedir otro horario, o aprobar igualmente si deseas superponerlo.`;
 }
 
 export function extractProposalPayload(
-  proposal: AiActionProposalRow
+  proposal: AiActionProposalRow,
+  timezone: string = DEFAULT_TIMEZONE
 ): AiProposalPayload | null {
   if (
     !proposal.payload ||
@@ -427,7 +439,7 @@ export function extractProposalPayload(
       scheduled_date:
         typeof raw.scheduled_date === "string"
           ? raw.scheduled_date
-          : getTodayIsoDate(),
+          : getOrgTodayIsoDate(timezone),
       scheduled_time:
         typeof raw.scheduled_time === "string" ? raw.scheduled_time : null,
       source: "ai",

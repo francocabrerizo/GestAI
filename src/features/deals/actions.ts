@@ -31,7 +31,7 @@ export async function createDealAction(
   input: CreateDealInput
 ): Promise<DealMutationResult<DealRow>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.DEALS_READ);
+  assertPermission(ctx, PERMISSIONS.DEALS_WRITE);
 
   const parsed = createDealSchema.safeParse(input);
   if (!parsed.success) {
@@ -79,7 +79,7 @@ export async function updateDealAction(
   input: UpdateDealInput
 ): Promise<DealMutationResult<DealRow>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.DEALS_READ);
+  assertPermission(ctx, PERMISSIONS.DEALS_WRITE);
 
   const parsed = updateDealSchema.safeParse(input);
   if (!parsed.success) {
@@ -129,7 +129,7 @@ export async function moveDealStageAction(input: {
   stage: DealStage;
 }): Promise<DealMutationResult<DealRow>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.DEALS_READ);
+  assertPermission(ctx, PERMISSIONS.DEALS_WRITE);
 
   const parsed = moveDealStageSchema.safeParse(input);
   if (!parsed.success) {
@@ -162,7 +162,7 @@ export async function assignDealAgentAction(input: {
   assignedTo: string | null;
 }): Promise<DealMutationResult<DealRow>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.DEALS_READ);
+  assertPermission(ctx, PERMISSIONS.DEALS_WRITE);
 
   const parsed = assignDealSchema.safeParse(input);
   if (!parsed.success) {
@@ -194,7 +194,7 @@ export async function deleteDealAction(
   dealId: string
 ): Promise<DealMutationResult> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.DEALS_READ);
+  assertPermission(ctx, PERMISSIONS.DEALS_WRITE);
 
   const parsed = deleteDealSchema.safeParse({ dealId });
   if (!parsed.success) {

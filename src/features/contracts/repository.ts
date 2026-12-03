@@ -1,6 +1,13 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
+import {
+  addMonthsToIsoDate,
+  getOrgCurrentMonthIso,
+  getOrgPeriodMonthDate,
+  getOrgTodayIsoDate,
+  localDateTimeToUtcIso,
+} from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
 import { dispatchOutboundWhatsAppReminder } from "@/shared/messaging/reminder-dispatcher";
 import { isZernioConfigured } from "@/shared/messaging/zernio";
@@ -17,22 +24,18 @@ import {
 } from "./domain";
 import { buildSettlementPdfBytes } from "./pdf";
 
-function addMonthsIso(isoDate: string, months: number): string {
-  const dt = new Date(`${isoDate}T12:00:00`);
-  if (Number.isNaN(dt.getTime())) return isoDate;
-  dt.setMonth(dt.getMonth() + months);
-  return dt.toISOString().slice(0, 10);
-}
-
 export async function getLeasesWorkspaceData(params: {
   organizationId: string;
   organizationName: string;
+  timezone: string;
   defaultCurrency: Currency;
+  canWriteLeases: boolean;
   canWriteBilling: boolean;
 }): Promise<LeasesWorkspaceData> {
   const supabase = await createServerSupabaseClient();
-  const currentMonthIso = new Date().toISOString().slice(0, 7);
-  const currentPeriodDate = `${currentMonthIso}-01`;
+  const todayIso = getOrgTodayIsoDate(params.timezone);
+  const currentMonthIso = getOrgCurrentMonthIso(params.timezone);
+  const currentPeriodDate = getOrgPeriodMonthDate(params.timezone);
 
   const [contractsRes, propertiesRes, contactsRes, entriesRes, workOrdersRes, surveysRes] =
     await Promise.all([
@@ -217,15 +220,18 @@ export async function getLeasesWorkspaceData(params: {
       secondary: c.phone ?? c.email,
     })),
     currentMonthIso,
+    todayIso,
     defaultCurrency: params.defaultCurrency,
     organizationName: params.organizationName,
     zernioConfigured: isZernioConfigured(),
+    canWriteLeases: params.canWriteLeases,
     canWriteBilling: params.canWriteBilling,
   };
 }
 
 export async function createContractRecord(params: {
   organizationId: string;
+  timezone: string;
   actorUserId: string;
   propertyId: string;
   tenantContactId: string;
@@ -248,7 +254,7 @@ export async function createContractRecord(params: {
   const effectiveNextAdjustment =
     params.nextAdjustmentDate ||
     (params.adjustmentIndex !== "NONE" && params.adjustmentFrequencyMonths
-      ? addMonthsIso(params.startDate, params.adjustmentFrequencyMonths)
+      ? addMonthsToIsoDate(params.startDate, params.adjustmentFrequencyMonths)
       : null);
 
   const { data, error } = await supabase
@@ -291,14 +297,18 @@ export async function createContractRecord(params: {
       .eq("organization_id", params.organizationId)
       .eq("operation_type", "rent");
 
-    // Programar primera encuesta trimestral automática (+3 meses)
-    const firstSurveyDate = addMonthsIso(params.startDate, 3);
+    // Programar primera encuesta trimestral automática (+3 meses en timezone de la org)
+    const firstSurveyDate = addMonthsToIsoDate(params.startDate, 3);
     await supabase.from("tenant_surveys").insert({
       organization_id: params.organizationId,
       contract_id: data.id,
       tenant_contact_id: params.tenantContactId,
       period_label: `Trimestre 1 (${firstSurveyDate.slice(0, 7)})`,
-      scheduled_send_at: new Date(`${firstSurveyDate}T14:00:00Z`).toISOString(),
+      scheduled_send_at: localDateTimeToUtcIso(
+        firstSurveyDate,
+        "11:00",
+        params.timezone
+      ),
       status: "scheduled",
     });
   }
@@ -326,6 +336,7 @@ export async function createContractRecord(params: {
 
 export async function applyManualContractAdjustmentRecord(params: {
   organizationId: string;
+  timezone: string;
   actorUserId: string;
   contractId: string;
   adjustmentPct: number;
@@ -348,11 +359,11 @@ export async function applyManualContractAdjustmentRecord(params: {
   const previousRent = Number(contract.monthly_rent);
   const newRent = calculateAdjustedRent(previousRent, params.adjustmentPct);
   const baseDate =
-    contract.next_adjustment_date ?? new Date().toISOString().slice(0, 10);
+    contract.next_adjustment_date ?? getOrgTodayIsoDate(params.timezone);
   const computedNext =
     params.nextAdjustmentDate ||
     (contract.adjustment_frequency_months
-      ? addMonthsIso(baseDate, contract.adjustment_frequency_months)
+      ? addMonthsToIsoDate(baseDate, contract.adjustment_frequency_months)
       : null);
 
   const { error: updateErr } = await supabase
@@ -414,6 +425,25 @@ export async function recordRentPaymentRecord(params: {
   }
 
   const periodDate = `${params.periodMonth}-01`;
+
+  // Idempotencia financiera mensual: impedir cobros duplicados (status <> 'canceled')
+  const { data: existingRent } = await supabase
+    .from("financial_entries")
+    .select("id, status")
+    .eq("organization_id", params.organizationId)
+    .eq("contract_id", contract.id)
+    .eq("entry_type", "rent_income")
+    .eq("period_month", periodDate)
+    .neq("status", "canceled")
+    .limit(1)
+    .maybeSingle();
+
+  if (existingRent) {
+    throw new Error(
+      `Ya existe un cobro de alquiler registrado para el período ${params.periodMonth} en este contrato (estado: ${existingRent.status}). Anúlalo en Facturación si necesitas reemplazarlo.`
+    );
+  }
+
   const nowIso = new Date().toISOString();
 
   const { data: created, error } = await supabase
@@ -474,6 +504,7 @@ export async function recordRentPaymentRecord(params: {
 export async function generateOwnerSettlementRecord(params: {
   organizationId: string;
   organizationName: string;
+  timezone: string;
   actorUserId: string;
   contractId: string;
   periodMonth: string;
@@ -500,6 +531,26 @@ export async function generateOwnerSettlementRecord(params: {
 
   if (cErr || !contract) {
     throw new Error("Contrato no encontrado.");
+  }
+
+  const periodDate = `${params.periodMonth}-01`;
+
+  // Idempotencia financiera mensual: impedir liquidaciones duplicadas al propietario
+  const { data: existingSettlement } = await supabase
+    .from("financial_entries")
+    .select("id, status")
+    .eq("organization_id", params.organizationId)
+    .eq("contract_id", contract.id)
+    .eq("entry_type", "owner_settlement")
+    .eq("period_month", periodDate)
+    .neq("status", "canceled")
+    .limit(1)
+    .maybeSingle();
+
+  if (existingSettlement) {
+    throw new Error(
+      `Ya existe una liquidación al propietario emitida para el período ${params.periodMonth} en este contrato. Anúlala en Facturación si necesitas reemitirla.`
+    );
   }
 
   const [{ data: property }, { data: tenant }, { data: owner }] =
@@ -554,7 +605,7 @@ export async function generateOwnerSettlementRecord(params: {
     deductionsAmount: calc.deductionsAmount,
     deductionsNote: params.deductionsNote?.trim() || null,
     netOwnerAmount: calc.netOwnerAmount,
-    generatedAtIso: nowIso,
+    generatedAtIso: getOrgTodayIsoDate(params.timezone),
   });
 
   // 2. Subir a Storage privado guardando ÚNICAMENTE `storage_path` relativo

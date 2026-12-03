@@ -2,6 +2,7 @@ import { recordAuditLog } from "@/shared/audit";
 import { maybeAutoReplyInboundConversation } from "@/shared/ai/inbound-responder";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import type { NonNullJson } from "@/shared/db/types";
+import { sendOrganizationWebPush } from "@/shared/notifications/push";
 import type { ZernioSupportedChannel } from "./zernio";
 
 export type MessagingProvider = "zernio" | "generic";
@@ -272,7 +273,8 @@ export async function ingestInboundWebhookMessage(
             ? { assigned_to: propertyAssignedAgentId }
             : {}),
         })
-        .eq("id", conversationId);
+        .eq("id", conversationId)
+        .eq("organization_id", organizationId);
     }
 
     // 6. Insertar mensaje (idempotente por external_message_id si viene provisto)
@@ -327,7 +329,20 @@ export async function ingestInboundWebhookMessage(
         processing_status: "processed",
         processed_at: new Date().toISOString(),
       })
-      .eq("id", webhookEventId);
+      .eq("id", webhookEventId)
+      .eq("provider", event.provider);
+
+    // Notificación Web Push PWA (degrada limpiamente si faltan claves VAPID)
+    const assignedTarget = existingConv?.assigned_to ?? propertyAssignedAgentId;
+    await sendOrganizationWebPush({
+      organizationId,
+      targetUserIds: assignedTarget ? [assignedTarget] : undefined,
+      payload: {
+        title: `Nuevo mensaje (${event.channel.toUpperCase()}) — ${event.senderName || event.senderExternalId}`,
+        body: event.body.slice(0, 140),
+        url: `/chat?conversationId=${conversationId}`,
+      },
+    }).catch(() => undefined);
 
     // Auto-respuesta acotada por Gest AI mientras la conversación siga en `ai_active`
     if (

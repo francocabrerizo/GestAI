@@ -5,7 +5,10 @@ import type {
   CalendarEventStatus,
   CalendarEventType,
 } from "@/shared/db/types";
-import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  getOrgTodayIsoDate,
+  localDateTimeToUtcIso,
+} from "@/shared/lib/dates";
 import {
   normalizeCalendarEventStatus,
   normalizeCalendarEventType,
@@ -16,6 +19,7 @@ import {
 export async function getCalendarWorkspaceData(params: {
   organizationId: string;
   organizationName: string;
+  timezone: string;
   currentUserId: string;
   canWrite: boolean;
 }): Promise<CalendarWorkspaceData> {
@@ -149,6 +153,8 @@ export async function getCalendarWorkspaceData(params: {
     })),
     currentUserId: params.currentUserId,
     organizationName: params.organizationName,
+    organizationTimezone: params.timezone,
+    todayIso: getOrgTodayIsoDate(params.timezone),
     canWrite: params.canWrite,
   };
 }
@@ -195,6 +201,7 @@ export async function findCalendarConflicts(params: {
 
 export async function createCalendarEventRecord(params: {
   organizationId: string;
+  timezone: string;
   actorUserId: string;
   title: string;
   description?: string;
@@ -211,8 +218,16 @@ export async function createCalendarEventRecord(params: {
 }): Promise<{ event: CalendarEventRow; dealAdvanced: boolean }> {
   const supabase = await createServerSupabaseClient();
 
-  const startAt = new Date(`${params.date}T${params.startTime}:00`).toISOString();
-  const endAt = new Date(`${params.date}T${params.endTime}:00`).toISOString();
+  const startAt = localDateTimeToUtcIso(
+    params.date,
+    params.startTime,
+    params.timezone
+  );
+  const endAt = localDateTimeToUtcIso(
+    params.date,
+    params.endTime,
+    params.timezone
+  );
   const effectiveAssignee = params.assignedTo ?? params.actorUserId;
 
   const { data, error } = await supabase
@@ -286,8 +301,11 @@ export async function createCalendarEventRecord(params: {
     }
   }
 
-  // Sincronización con Cronograma diario si el evento cae hoy y fue solicitado
-  if (params.syncToDailySchedule && params.date === getTodayIsoDate()) {
+  // Sincronización con Cronograma diario si el evento cae hoy en la zona horaria de la organización
+  if (
+    params.syncToDailySchedule &&
+    params.date === getOrgTodayIsoDate(params.timezone)
+  ) {
     await supabase.from("daily_schedule_items").insert({
       organization_id: params.organizationId,
       assigned_to: effectiveAssignee,
@@ -325,6 +343,7 @@ export async function createCalendarEventRecord(params: {
 
 export async function updateCalendarEventRecord(params: {
   organizationId: string;
+  timezone: string;
   actorUserId: string;
   eventId: string;
   title: string;
@@ -342,8 +361,16 @@ export async function updateCalendarEventRecord(params: {
 }): Promise<CalendarEventRow> {
   const supabase = await createServerSupabaseClient();
 
-  const startAt = new Date(`${params.date}T${params.startTime}:00`).toISOString();
-  const endAt = new Date(`${params.date}T${params.endTime}:00`).toISOString();
+  const startAt = localDateTimeToUtcIso(
+    params.date,
+    params.startTime,
+    params.timezone
+  );
+  const endAt = localDateTimeToUtcIso(
+    params.date,
+    params.endTime,
+    params.timezone
+  );
 
   const { data, error } = await supabase
     .from("calendar_events")

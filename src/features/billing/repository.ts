@@ -1,6 +1,7 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
+import { getOrgCurrentMonthIso } from "@/shared/lib/dates";
 import { getSignedAssetUrl, uploadAsset } from "@/shared/storage";
 import {
   normalizeEntryType,
@@ -16,6 +17,7 @@ export async function getBillingWorkspaceData(params: {
   organizationId: string;
   defaultCurrency: Currency;
   canWrite: boolean;
+  timezone: string;
 }): Promise<BillingWorkspaceData> {
   const supabase = await createServerSupabaseClient();
 
@@ -117,6 +119,8 @@ export async function getBillingWorkspaceData(params: {
     })),
     defaultCurrency: params.defaultCurrency,
     canWrite: params.canWrite,
+    currentMonthIso: getOrgCurrentMonthIso(params.timezone),
+    organizationTimezone: params.timezone,
   };
 }
 

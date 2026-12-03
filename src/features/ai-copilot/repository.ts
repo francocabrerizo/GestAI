@@ -6,7 +6,13 @@ import type {
   CalendarEventRow,
   Json,
 } from "@/shared/db/types";
-import { getTodayIsoDate } from "@/shared/lib/format";
+import {
+  DEFAULT_TIMEZONE,
+  extractIsoDateInTimezone,
+  extractTimeInTimezone,
+  getOrgTodayIsoDate,
+} from "@/shared/lib/dates";
+import { sendOrganizationWebPush } from "@/shared/notifications/push";
 import {
   buildCalendarProposalReasoning,
   extractProposalPayload,
@@ -107,9 +113,11 @@ export async function createScheduleProposalFromPrompt(params: {
   userId: string;
   prompt: string;
   pathname: string;
+  timezone?: string;
 }): Promise<AiActionProposalRow> {
   const supabase = await createServerSupabaseClient();
-  const intent = parseSchedulingPrompt(params.prompt, params.pathname);
+  const tz = params.timezone ?? DEFAULT_TIMEZONE;
+  const intent = parseSchedulingPrompt(params.prompt, params.pathname, tz);
 
   let payload: Json;
   let reasoning: string;
@@ -155,6 +163,7 @@ export async function createScheduleProposalFromPrompt(params: {
       endAtIso,
       conflicts,
       pathname: params.pathname,
+      timezone: tz,
     });
   }
 
@@ -195,6 +204,15 @@ export async function createScheduleProposalFromPrompt(params: {
     supabase
   );
 
+  await sendOrganizationWebPush({
+    organizationId: params.organizationId,
+    payload: {
+      title: "Nueva propuesta de Gest AI",
+      body: proposal.title.slice(0, 140),
+      url: "/ai",
+    },
+  }).catch(() => undefined);
+
   return proposal;
 }
 
@@ -225,6 +243,7 @@ export async function approveAndExecuteAiProposal(params: {
   organizationId: string;
   userId: string;
   existing: AiActionProposalRow;
+  timezone?: string;
 }): Promise<{
   proposal: AiActionProposalRow;
   createdEntityId: string;
@@ -232,8 +251,9 @@ export async function approveAndExecuteAiProposal(params: {
 }> {
   const supabase = await createServerSupabaseClient();
   const { existing } = params;
+  const tz = params.timezone ?? DEFAULT_TIMEZONE;
 
-  const parsedPayload = extractProposalPayload(existing);
+  const parsedPayload = extractProposalPayload(existing, tz);
   if (!parsedPayload) {
     throw new Error("El payload de la propuesta es inválido.");
   }
@@ -259,6 +279,7 @@ export async function approveAndExecuteAiProposal(params: {
         payload: { ...basePayload, ...extraPayload },
       })
       .eq("id", existing.id)
+      .eq("organization_id", params.organizationId)
       .select("*")
       .single();
 
@@ -293,7 +314,8 @@ export async function approveAndExecuteAiProposal(params: {
         reviewed_at: reviewedAt,
         execution_error: message.slice(0, 400),
       })
-      .eq("id", existing.id);
+      .eq("id", existing.id)
+      .eq("organization_id", params.organizationId);
     throw new Error(message);
   }
 
@@ -324,11 +346,9 @@ export async function approveAndExecuteAiProposal(params: {
       );
     }
 
-    const startDateIso = createdEvent!.start_at.slice(0, 10);
-    if (startDateIso === getTodayIsoDate()) {
-      const timeStr = new Date(createdEvent!.start_at)
-        .toTimeString()
-        .slice(0, 8);
+    const startDateIso = extractIsoDateInTimezone(createdEvent!.start_at, tz);
+    if (startDateIso === getOrgTodayIsoDate(tz)) {
+      const timeStr = `${extractTimeInTimezone(createdEvent!.start_at, tz)}:00`;
       await supabase.from("daily_schedule_items").insert({
         organization_id: params.organizationId,
         assigned_to: params.userId,

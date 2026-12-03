@@ -17,6 +17,7 @@ export interface CrmNavItem {
   label: string;
   href: string;
   permission: PermissionKey;
+  anyPermissions?: readonly PermissionKey[];
   icon: NavIconKey;
   description: string;
 }
@@ -34,6 +35,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Mis propiedades",
     href: "/properties",
     permission: PERMISSIONS.PROPERTIES_READ,
+    anyPermissions: [PERMISSIONS.PROPERTIES_READ, PERMISSIONS.PROPERTIES_WRITE],
     icon: "properties",
     description: "Cartera de inmuebles, fichas técnicas y activos multimedia.",
   },
@@ -41,6 +43,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Contactos",
     href: "/contacts",
     permission: PERMISSIONS.CONTACTS_READ,
+    anyPermissions: [PERMISSIONS.CONTACTS_READ, PERMISSIONS.CONTACTS_WRITE],
     icon: "contacts",
     description: "Propietarios, inquilinos, leads calificados y escribanos.",
   },
@@ -55,13 +58,15 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Mi embudo",
     href: "/pipeline",
     permission: PERMISSIONS.DEALS_READ,
+    anyPermissions: [PERMISSIONS.DEALS_READ, PERMISSIONS.DEALS_WRITE],
     icon: "pipeline",
     description: "Seguimiento de operaciones de alquiler y compraventa.",
   },
   {
     label: "Chat",
     href: "/chat",
-    permission: PERMISSIONS.CHAT_WRITE,
+    permission: PERMISSIONS.CHAT_READ,
+    anyPermissions: [PERMISSIONS.CHAT_READ, PERMISSIONS.CHAT_WRITE],
     icon: "chat",
     description: "Conversaciones omnicanal con clientes y Human Takeover.",
   },
@@ -69,13 +74,15 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Alquileres",
     href: "/leases",
     permission: PERMISSIONS.LEASES_READ,
+    anyPermissions: [PERMISSIONS.LEASES_READ, PERMISSIONS.LEASES_WRITE],
     icon: "leases",
     description: "Contratos vigentes, ajustes ICL/IPC y control de cobranzas.",
   },
   {
     label: "Mantenimiento",
     href: "/maintenance",
-    permission: PERMISSIONS.MAINTENANCE_WRITE,
+    permission: PERMISSIONS.MAINTENANCE_READ,
+    anyPermissions: [PERMISSIONS.MAINTENANCE_READ, PERMISSIONS.MAINTENANCE_WRITE],
     icon: "maintenance",
     description: "Órdenes de trabajo, técnicos y calificaciones post-visita.",
   },
@@ -83,6 +90,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Facturación",
     href: "/billing",
     permission: PERMISSIONS.BILLING_READ,
+    anyPermissions: [PERMISSIONS.BILLING_READ, PERMISSIONS.BILLING_WRITE],
     icon: "billing",
     description: "Ingresos, comisiones, liquidaciones, comprobantes y costos.",
   },
@@ -90,6 +98,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Calendario",
     href: "/calendar",
     permission: PERMISSIONS.CALENDAR_READ,
+    anyPermissions: [PERMISSIONS.CALENDAR_READ, PERMISSIONS.CALENDAR_WRITE],
     icon: "calendar",
     description: "Agenda mes a mes de visitas, firmas y vencimientos con avisos 24h.",
   },

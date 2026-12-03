@@ -23,7 +23,8 @@ import {
 import type { Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { formatMoney, getTodayIsoDate } from "@/shared/lib/format";
+import { addMonthsToIsoDate } from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
 import {
   applyContractAdjustmentAction,
   createContractAction,
@@ -47,7 +48,7 @@ interface LeasesClientViewProps {
 
 export function LeasesClientView({ data }: LeasesClientViewProps) {
   const router = useRouter();
-  const [todayIso] = useState(() => getTodayIsoDate());
+  const todayIso = data.todayIso;
   const [selectedId, setSelectedId] = useState<string | null>(
     data.contracts[0]?.id ?? null
   );
@@ -68,11 +69,9 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
   const [tenantContactId, setTenantContactId] = useState("");
   const [ownerContactId, setOwnerContactId] = useState("");
   const [startDate, setStartDate] = useState(todayIso);
-  const [endDate, setEndDate] = useState(() => {
-    const dt = new Date(`${todayIso}T12:00:00`);
-    dt.setFullYear(dt.getFullYear() + 2);
-    return dt.toISOString().slice(0, 10);
-  });
+  const [endDate, setEndDate] = useState(() =>
+    addMonthsToIsoDate(todayIso, 24)
+  );
   const [monthlyRent, setMonthlyRent] = useState("");
   const [currency, setCurrency] = useState<Currency>(data.defaultCurrency);
   const [commissionPct, setCommissionPct] = useState("5");
@@ -375,14 +374,16 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
             Gestionar con Gest AI
           </button>
 
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-          >
-            <Plus className="h-4 w-4" />
-            Nuevo contrato
-          </button>
+          {data.canWriteLeases ? (
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            >
+              <Plus className="h-4 w-4" />
+              Nuevo contrato
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -562,16 +563,18 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                       ? ` cada ${activeContract.adjustmentFrequencyMonths} meses`
                       : ""}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNextAdjustDate("");
-                      setAdjustOpen(true);
-                    }}
-                    className="rounded-full bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/30 dark:text-amber-200"
-                  >
-                    Aplicar % manual
-                  </button>
+                  {data.canWriteLeases ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNextAdjustDate("");
+                        setAdjustOpen(true);
+                      }}
+                      className="rounded-full bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/30 dark:text-amber-200"
+                    >
+                      Aplicar % manual
+                    </button>
+                  ) : null}
                 </div>
                 <p className="mt-1 text-[11px] text-amber-800/90 dark:text-amber-200/80">
                   Próximo ajuste:{" "}
@@ -586,7 +589,9 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
               {/* Primary Operations */}
               <div className="flex flex-wrap gap-2">
-                {data.canWriteBilling && !activeContract.paidCurrentMonth ? (
+                {data.canWriteLeases &&
+                data.canWriteBilling &&
+                !activeContract.paidCurrentMonth ? (
                   <button
                     type="button"
                     disabled={isPending}
@@ -603,7 +608,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                   </span>
                 ) : null}
 
-                {data.canWriteBilling ? (
+                {data.canWriteLeases && data.canWriteBilling ? (
                   <button
                     type="button"
                     onClick={() => openSettlementForContract(activeContract)}
@@ -614,14 +619,16 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                   </button>
                 ) : null}
 
-                <button
-                  type="button"
-                  onClick={() => setSurveyOpen(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3.5 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:text-zinc-200"
-                >
-                  <Star className="h-3.5 w-3.5 text-emerald-500" />
-                  Encuesta trimestral
-                </button>
+                {data.canWriteLeases ? (
+                  <button
+                    type="button"
+                    onClick={() => setSurveyOpen(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3.5 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:text-zinc-200"
+                  >
+                    <Star className="h-3.5 w-3.5 text-emerald-500" />
+                    Encuesta trimestral
+                  </button>
+                ) : null}
               </div>
 
               {/* Recent Owner Settlements PDFs */}

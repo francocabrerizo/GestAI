@@ -40,8 +40,40 @@ export const CONTRACT_STATUS_META: Record<
   },
 };
 
+/**
+ * Aritmética monetaria exacta en centavos enteros para eliminar la deriva
+ * de punto flotante IEEE-754 (NUMERIC(14,2) en PostgreSQL).
+ */
+export function toCents(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round((amount + Number.EPSILON) * 100);
+}
+
+export function fromCents(cents: number): number {
+  if (!Number.isFinite(cents)) return 0;
+  return Math.round(cents) / 100;
+}
+
 export function roundMoney(value: number): number {
-  return Math.round(value * 100) / 100;
+  return fromCents(toCents(value));
+}
+
+/**
+ * Convierte un porcentaje (hasta 2 decimales, ej. 12.55%) en puntos básicos
+ * enteros (1255) y aplica el cálculo exacto en centavos.
+ */
+export function applyPercentageInCents(
+  baseCents: number,
+  percentage: number
+): number {
+  if (!Number.isFinite(baseCents) || !Number.isFinite(percentage)) return 0;
+  // 100% = 10_000 basis points (0.01% = 1 bp)
+  const basisPoints = Math.round((percentage + Number.EPSILON) * 100);
+  // Half-away-from-zero rounding on integer scaled value
+  const scaled = baseCents * basisPoints;
+  return scaled >= 0
+    ? Math.floor((scaled + 5000) / 10000)
+    : -Math.floor((-scaled + 5000) / 10000);
 }
 
 export function calculateOwnerSettlement(params: {
@@ -54,20 +86,17 @@ export function calculateOwnerSettlement(params: {
   deductionsAmount: number;
   netOwnerAmount: number;
 } {
-  const grossRent = roundMoney(Math.max(params.rentAmount, 0));
-  const commissionAmount = roundMoney(
-    (grossRent * Math.min(Math.max(params.commissionPct, 0), 100)) / 100
-  );
-  const deductionsAmount = roundMoney(Math.max(params.deductionsAmount, 0));
-  const netOwnerAmount = roundMoney(
-    grossRent - commissionAmount - deductionsAmount
-  );
+  const grossCents = Math.max(toCents(params.rentAmount), 0);
+  const clampedPct = Math.min(Math.max(params.commissionPct, 0), 100);
+  const commissionCents = applyPercentageInCents(grossCents, clampedPct);
+  const deductionsCents = Math.max(toCents(params.deductionsAmount), 0);
+  const netCents = grossCents - commissionCents - deductionsCents;
 
   return {
-    grossRent,
-    commissionAmount,
-    deductionsAmount,
-    netOwnerAmount,
+    grossRent: fromCents(grossCents),
+    commissionAmount: fromCents(commissionCents),
+    deductionsAmount: fromCents(deductionsCents),
+    netOwnerAmount: fromCents(netCents),
   };
 }
 
@@ -75,7 +104,9 @@ export function calculateAdjustedRent(
   currentRent: number,
   pct: number
 ): number {
-  return roundMoney(Math.max(0, currentRent * (1 + pct / 100)));
+  const baseCents = Math.max(toCents(currentRent), 0);
+  const deltaCents = applyPercentageInCents(baseCents, pct);
+  return fromCents(Math.max(0, baseCents + deltaCents));
 }
 
 export interface ContractSettlementSummary {
@@ -144,16 +175,21 @@ export interface LeasesWorkspaceData {
   properties: LeaseSelectOption[];
   contacts: LeaseSelectOption[];
   currentMonthIso: string;
+  todayIso: string;
   defaultCurrency: Currency;
   organizationName: string;
   zernioConfigured: boolean;
+  canWriteLeases: boolean;
   canWriteBilling: boolean;
 }
 
-export function computeDaysUntil(isoDate: string | null, nowIso: string): number | null {
+export function computeDaysUntil(
+  isoDate: string | null,
+  nowIso: string
+): number | null {
   if (!isoDate) return null;
-  const target = new Date(`${isoDate}T12:00:00`).getTime();
-  const base = new Date(`${nowIso}T12:00:00`).getTime();
+  const target = Date.parse(`${isoDate}T12:00:00Z`);
+  const base = Date.parse(`${nowIso}T12:00:00Z`);
   if (Number.isNaN(target) || Number.isNaN(base)) return null;
   return Math.round((target - base) / (24 * 60 * 60 * 1000));
 }

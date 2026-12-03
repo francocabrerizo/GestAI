@@ -126,6 +126,8 @@ export interface CalendarWorkspaceData {
   agents: CalendarOptionItem[];
   currentUserId: string;
   organizationName: string;
+  organizationTimezone: string;
+  todayIso: string;
   canWrite: boolean;
 }
 
@@ -136,40 +138,28 @@ export interface MonthDayCell {
   isToday: boolean;
 }
 
-export function toLocalIsoDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-export function extractLocalTimeHHMM(isoString: string): string {
-  const dt = new Date(isoString);
-  if (Number.isNaN(dt.getTime())) return "10:00";
-  const h = String(dt.getHours()).padStart(2, "0");
-  const m = String(dt.getMinutes()).padStart(2, "0");
-  return `${h}:${m}`;
-}
-
-export function buildMonthGrid(year: number, monthIndex: number): MonthDayCell[] {
-  const firstOfMonth = new Date(year, monthIndex, 1);
+export function buildMonthGrid(
+  year: number,
+  monthIndex: number,
+  todayIso: string
+): MonthDayCell[] {
+  const firstOfMonth = new Date(Date.UTC(year, monthIndex, 1, 12, 0, 0));
   // Monday-first grid (0 = Monday ... 6 = Sunday)
-  const startWeekday = (firstOfMonth.getDay() + 6) % 7;
-  const gridStart = new Date(year, monthIndex, 1 - startWeekday);
-  const todayIso = toLocalIsoDate(new Date());
+  const startWeekday = (firstOfMonth.getUTCDay() + 6) % 7;
 
   const cells: MonthDayCell[] = [];
   for (let i = 0; i < 42; i++) {
     const cellDate = new Date(
-      gridStart.getFullYear(),
-      gridStart.getMonth(),
-      gridStart.getDate() + i
+      Date.UTC(year, monthIndex, 1 - startWeekday + i, 12, 0, 0)
     );
-    const isoDate = toLocalIsoDate(cellDate);
+    const y = String(cellDate.getUTCFullYear()).padStart(4, "0");
+    const m = String(cellDate.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(cellDate.getUTCDate()).padStart(2, "0");
+    const isoDate = `${y}-${m}-${d}`;
     cells.push({
       isoDate,
-      dayNumber: cellDate.getDate(),
-      inCurrentMonth: cellDate.getMonth() === monthIndex,
+      dayNumber: cellDate.getUTCDate(),
+      inCurrentMonth: cellDate.getUTCMonth() === monthIndex,
       isToday: isoDate === todayIso,
     });
   }

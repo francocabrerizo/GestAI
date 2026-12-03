@@ -7,6 +7,7 @@ import {
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import type { Currency, MemberType, Region, TaskPriority } from "@/shared/db/types";
+import { resolveOrganizationTimezone } from "@/shared/lib/dates";
 import {
   buildUniqueOrganizationSlug,
   normalizeMemberType,
@@ -69,6 +70,7 @@ export async function onboardBrokerTenant(
         slug,
         default_region: input.region,
         default_currency: input.currency,
+        timezone: resolveOrganizationTimezone(null, input.region),
       })
       .select("id")
       .single();

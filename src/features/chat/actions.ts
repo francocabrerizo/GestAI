@@ -206,6 +206,7 @@ export async function scheduleVisitFromChatAction(
       endTime: parsed.data.endTime,
       propertyId: parsed.data.propertyId,
       reminder24hEnabled: parsed.data.reminder24hEnabled,
+      timezone: ctx.organization.timezone,
     });
 
     revalidatePath("/chat");

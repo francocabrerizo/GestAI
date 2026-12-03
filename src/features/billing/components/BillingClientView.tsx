@@ -18,7 +18,8 @@ import {
 } from "lucide-react";
 import type { Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
-import { formatDateTimeEs, formatMoney } from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
 import {
   createFinancialEntryAction,
   updateFinancialEntryStatusAction,
@@ -60,9 +61,7 @@ export function BillingClientView({ data }: BillingClientViewProps) {
   const [status, setStatus] = useState<FinancialStatus>("paid");
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState<Currency>(data.defaultCurrency);
-  const [periodMonth, setPeriodMonth] = useState(() =>
-    new Date().toISOString().slice(0, 7)
-  );
+  const [periodMonth, setPeriodMonth] = useState(() => data.currentMonthIso);
   const [dueDate, setDueDate] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Transferencia");
   const [description, setDescription] = useState("");
@@ -419,7 +418,10 @@ export function BillingClientView({ data }: BillingClientViewProps) {
                           <span>Medio: {entry.paymentMethod}</span>
                         ) : null}
                         <span className="font-mono text-[11px]">
-                          {formatDateTimeEs(entry.createdAt)}
+                          {formatDateTimeInTimezone(
+                            entry.createdAt,
+                            data.organizationTimezone
+                          )}
                         </span>
                       </div>
 

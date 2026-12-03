@@ -1,6 +1,10 @@
 import Link from "next/link";
 import { ArrowLeft, Lock } from "lucide-react";
-import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  hasAnyPermission,
+  hasPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import {
   listOrganizationProperties,
@@ -11,7 +15,12 @@ import { PropertiesClientView } from "./PropertiesClientView";
 export async function PropertiesWorkspace() {
   const auth = await getAuthContext();
 
-  if (!hasPermission(auth, PERMISSIONS.PROPERTIES_READ)) {
+  if (
+    !hasAnyPermission(auth, [
+      PERMISSIONS.PROPERTIES_READ,
+      PERMISSIONS.PROPERTIES_WRITE,
+    ])
+  ) {
     return (
       <div className="mx-auto max-w-xl rounded-3xl border border-zinc-200/70 bg-white p-8 text-center dark:border-white/[0.06] dark:bg-[#111313]">
         <Lock className="mx-auto h-6 w-6 text-zinc-400" />

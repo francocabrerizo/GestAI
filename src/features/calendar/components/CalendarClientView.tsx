@@ -23,15 +23,17 @@ import type {
 } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { formatDateTimeEs } from "@/shared/lib/format";
+import {
+  extractIsoDateInTimezone,
+  extractTimeInTimezone,
+  formatDateTimeInTimezone,
+} from "@/shared/lib/dates";
 import { updateCalendarEventStatusAction } from "../actions";
 import {
   buildMonthGrid,
   CALENDAR_EVENT_TYPE_META,
   CALENDAR_STATUS_LABELS,
-  extractLocalTimeHHMM,
   formatMonthHeadingEs,
-  toLocalIsoDate,
   type CalendarEventViewItem,
   type CalendarWorkspaceData,
 } from "../domain";
@@ -53,12 +55,11 @@ export function CalendarClientView({
   initialPropertyId,
 }: CalendarClientViewProps) {
   const router = useRouter();
-  const [initialDate] = useState(() => new Date());
-  const [viewYear, setViewYear] = useState(() => initialDate.getFullYear());
-  const [viewMonth, setViewMonth] = useState(() => initialDate.getMonth());
-  const [selectedIsoDate, setSelectedIsoDate] = useState(() =>
-    toLocalIsoDate(initialDate)
-  );
+  const [initialNowMs] = useState(() => Date.now());
+  const [todayYear, todayMonth] = data.todayIso.split("-").map(Number);
+  const [viewYear, setViewYear] = useState(todayYear || 2026);
+  const [viewMonth, setViewMonth] = useState((todayMonth || 1) - 1);
+  const [selectedIsoDate, setSelectedIsoDate] = useState(data.todayIso);
   const [typeFilter, setTypeFilter] = useState<CalendarEventType | "all">(
     "all"
   );
@@ -71,8 +72,8 @@ export function CalendarClientView({
   const [isMutating, startTransition] = useTransition();
 
   const monthCells = useMemo(
-    () => buildMonthGrid(viewYear, viewMonth),
-    [viewYear, viewMonth]
+    () => buildMonthGrid(viewYear, viewMonth, data.todayIso),
+    [viewYear, viewMonth, data.todayIso]
   );
 
   const filteredEvents = useMemo(() => {
@@ -85,13 +86,16 @@ export function CalendarClientView({
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEventViewItem[]>();
     for (const ev of filteredEvents) {
-      const iso = toLocalIsoDate(new Date(ev.startAt));
+      const iso = extractIsoDateInTimezone(
+        ev.startAt,
+        data.organizationTimezone
+      );
       const list = map.get(iso) ?? [];
       list.push(ev);
       map.set(iso, list);
     }
     return map;
-  }, [filteredEvents]);
+  }, [filteredEvents, data.organizationTimezone]);
 
   const selectedDayEvents = useMemo(
     () => eventsByDate.get(selectedIsoDate) ?? [],
@@ -99,13 +103,12 @@ export function CalendarClientView({
   );
 
   const upcomingCount = useMemo(() => {
-    const nowMs = initialDate.getTime();
     return data.events.filter(
       (ev) =>
         (ev.status === "scheduled" || ev.status === "confirmed") &&
-        new Date(ev.startAt).getTime() >= nowMs
+        new Date(ev.startAt).getTime() >= initialNowMs
     ).length;
-  }, [data.events, initialDate]);
+  }, [data.events, initialNowMs]);
 
   function goPrevMonth() {
     if (viewMonth === 0) {
@@ -126,10 +129,12 @@ export function CalendarClientView({
   }
 
   function goToday() {
-    const now = new Date();
-    setViewYear(now.getFullYear());
-    setViewMonth(now.getMonth());
-    setSelectedIsoDate(toLocalIsoDate(now));
+    const [y, m] = data.todayIso.split("-").map(Number);
+    if (y && m) {
+      setViewYear(y);
+      setViewMonth(m - 1);
+    }
+    setSelectedIsoDate(data.todayIso);
   }
 
   function handleStatusChange(
@@ -330,7 +335,10 @@ export function CalendarClientView({
                           )}
                         >
                           <span className="hidden font-mono sm:inline">
-                            {extractLocalTimeHHMM(ev.startAt)}{" "}
+                            {extractTimeInTimezone(
+                              ev.startAt,
+                              data.organizationTimezone
+                            )}{" "}
                           </span>
                           {ev.title}
                         </div>
@@ -437,8 +445,15 @@ export function CalendarClientView({
                     <div className="mt-1.5 flex items-center gap-1.5 font-mono text-xs text-zinc-600 dark:text-zinc-300">
                       <Clock className="h-3.5 w-3.5 text-emerald-500" />
                       <span>
-                        {extractLocalTimeHHMM(ev.startAt)} –{" "}
-                        {extractLocalTimeHHMM(ev.endAt)}
+                        {extractTimeInTimezone(
+                          ev.startAt,
+                          data.organizationTimezone
+                        )}{" "}
+                        –{" "}
+                        {extractTimeInTimezone(
+                          ev.endAt,
+                          data.organizationTimezone
+                        )}
                       </span>
                     </div>
 
@@ -476,8 +491,9 @@ export function CalendarClientView({
                       <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/[0.07] px-2.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-300">
                         <Bell className="h-3 w-3" />
                         {ev.reminder24hSentAt
-                          ? `Aviso 24h enviado (${formatDateTimeEs(
-                              ev.reminder24hSentAt
+                          ? `Aviso 24h enviado (${formatDateTimeInTimezone(
+                              ev.reminder24hSentAt,
+                              data.organizationTimezone
                             )})`
                           : "Aviso 24h programado"}
                       </div>
@@ -533,6 +549,7 @@ export function CalendarClientView({
           key={editingEvent?.id ?? `new-${selectedIsoDate}-${initialDealId ?? ""}`}
           event={editingEvent}
           defaultDateIso={selectedIsoDate}
+          organizationTimezone={data.organizationTimezone}
           initialDealId={initialDealId}
           initialContactId={initialContactId}
           initialPropertyId={initialPropertyId}

@@ -7,6 +7,7 @@ import {
   type Currency,
   type Region,
 } from "@/shared/db/types";
+import { resolveOrganizationTimezone } from "@/shared/lib/dates";
 import {
   ALL_PERMISSIONS,
   isPermissionKey,
@@ -28,6 +29,7 @@ export interface AuthOrganization {
   slug: string;
   defaultRegion: Region;
   defaultCurrency: Currency;
+  timezone: string;
 }
 
 export interface AuthMember {
@@ -96,7 +98,7 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
   const [orgRes, roleRes, rolePermissionsRes] = await Promise.all([
     supabase
       .from("organizations")
-      .select("id, name, slug, default_region, default_currency")
+      .select("id, name, slug, default_region, default_currency, timezone")
       .eq("id", membership.organization_id)
       .maybeSingle(),
     supabase
@@ -136,6 +138,10 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
       slug: orgRes.data.slug,
       defaultRegion: normalizeRegion(orgRes.data.default_region),
       defaultCurrency: normalizeCurrency(orgRes.data.default_currency),
+      timezone: resolveOrganizationTimezone(
+        orgRes.data.timezone,
+        normalizeRegion(orgRes.data.default_region)
+      ),
     },
     member: {
       id: membership.id,

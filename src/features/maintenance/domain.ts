@@ -103,4 +103,6 @@ export interface MaintenanceWorkspaceData {
   contacts: MaintenanceOption[];
   members: MaintenanceOption[];
   defaultCurrency: Currency;
+  canWrite: boolean;
+  organizationTimezone: string;
 }
