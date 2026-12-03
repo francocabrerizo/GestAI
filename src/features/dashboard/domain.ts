@@ -1,8 +1,9 @@
-import type {
-  Currency,
-  DailyScheduleItemRow,
-  TaskPriority,
-  TaskRow,
+import {
+  normalizeTaskPriority,
+  type Currency,
+  type DailyScheduleItemRow,
+  type TaskPriority,
+  type TaskRow,
 } from "@/shared/db/types";
 
 export interface DashboardMetrics {
@@ -58,7 +59,8 @@ export const TASK_PRIORITY_META: Record<
 export function sortTasksByPriority(tasks: readonly TaskRow[]): TaskRow[] {
   return [...tasks].sort((a, b) => {
     const rankDiff =
-      TASK_PRIORITY_RANK[a.priority] - TASK_PRIORITY_RANK[b.priority];
+      TASK_PRIORITY_RANK[normalizeTaskPriority(a.priority)] -
+      TASK_PRIORITY_RANK[normalizeTaskPriority(b.priority)];
     if (rankDiff !== 0) return rankDiff;
     return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });

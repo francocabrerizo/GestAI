@@ -1,6 +1,7 @@
 import { Suspense, type ReactNode } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { listAiActionProposals } from "@/features/ai-copilot/repository";
+import { hasPermission, PERMISSIONS } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 
 function AppShellSkeleton() {
@@ -24,7 +25,9 @@ function AppShellSkeleton() {
 
 async function AuthenticatedCrmShell({ children }: { children: ReactNode }) {
   const auth = await getAuthContext();
-  const initialProposals = await listAiActionProposals(auth.organization.id, 20);
+  const initialProposals = hasPermission(auth, PERMISSIONS.AI_USE)
+    ? await listAiActionProposals(auth.organization.id, 20)
+    : [];
 
   return (
     <AppShell auth={auth} initialProposals={initialProposals}>

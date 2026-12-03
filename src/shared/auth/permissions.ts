@@ -9,6 +9,7 @@ export const PERMISSIONS = {
   CHAT_WRITE: "chat:write",
   LEASES_READ: "leases:read",
   BILLING_READ: "billing:read",
+  BILLING_WRITE: "billing:write",
   MAINTENANCE_WRITE: "maintenance:write",
   CALENDAR_READ: "calendar:read",
   CALENDAR_WRITE: "calendar:write",
@@ -18,9 +19,8 @@ export const PERMISSIONS = {
 
 export type PermissionKey = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 
-export const ALL_PERMISSIONS: readonly PermissionKey[] = Object.values(
-  PERMISSIONS
-);
+export const ALL_PERMISSIONS: readonly PermissionKey[] =
+  Object.values(PERMISSIONS);
 
 export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   "dashboard:read": "Ver dashboard",
@@ -32,13 +32,55 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   "deals:read": "Ver embudo comercial",
   "chat:write": "Usar chat operativo",
   "leases:read": "Ver alquileres y contratos",
-  "billing:read": "Ver facturación y cobranzas",
+  "billing:read": "Ver facturación y caja",
+  "billing:write": "Registrar y editar facturación",
   "maintenance:write": "Gestionar mantenimiento",
   "calendar:read": "Ver calendario",
   "calendar:write": "Crear y editar eventos de calendario",
   "ai:use": "Usar asistente Gest AI",
   "logs:read": "Ver auditoría y registros",
 };
+
+export interface PermissionGroup {
+  id: string;
+  label: string;
+  permissions: readonly PermissionKey[];
+}
+
+export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
+  {
+    id: "core",
+    label: "Operación diaria",
+    permissions: [PERMISSIONS.DASHBOARD_READ, PERMISSIONS.CALENDAR_READ, PERMISSIONS.CALENDAR_WRITE],
+  },
+  {
+    id: "commercial",
+    label: "Cartera y comercial",
+    permissions: [
+      PERMISSIONS.PROPERTIES_READ,
+      PERMISSIONS.PROPERTIES_WRITE,
+      PERMISSIONS.CONTACTS_READ,
+      PERMISSIONS.CONTACTS_WRITE,
+      PERMISSIONS.DEALS_READ,
+      PERMISSIONS.CHAT_WRITE,
+    ],
+  },
+  {
+    id: "operations",
+    label: "Alquileres, caja y mantenimiento",
+    permissions: [
+      PERMISSIONS.LEASES_READ,
+      PERMISSIONS.BILLING_READ,
+      PERMISSIONS.BILLING_WRITE,
+      PERMISSIONS.MAINTENANCE_WRITE,
+    ],
+  },
+  {
+    id: "governance",
+    label: "Equipo, IA y trazabilidad",
+    permissions: [PERMISSIONS.TEAM_MANAGE, PERMISSIONS.AI_USE, PERMISSIONS.LOGS_READ],
+  },
+];
 
 export interface PermissionSubject {
   permissions: readonly string[];

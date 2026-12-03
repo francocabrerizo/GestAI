@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 
@@ -6,10 +7,61 @@ export interface AuthProviderIdentity {
   email: string;
 }
 
+export interface CreatedTeamMemberAuthAccount extends AuthProviderIdentity {
+  /** Contraseña temporal de un solo uso: mostrar una vez en UI, nunca persistir ni loguear. */
+  temporaryPassword: string;
+}
+
 export interface AuthActionResult<T = void> {
   ok: boolean;
   data?: T;
   error?: string;
+}
+
+const UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+const LOWER = "abcdefghijkmnopqrstuvwxyz";
+const DIGITS = "23456789";
+const SYMBOLS = "!@#$%&*-_";
+const ALL_CHARSET = UPPER + LOWER + DIGITS + SYMBOLS;
+
+function pickRandomChar(charset: string): string {
+  const limit = 256 - (256 % charset.length);
+  let byte = randomBytes(1)[0]!;
+  while (byte >= limit) {
+    byte = randomBytes(1)[0]!;
+  }
+  return charset[byte % charset.length]!;
+}
+
+/**
+ * Genera una contraseña temporal criptográficamente segura usando crypto.randomBytes.
+ * Garantiza mayúscula, minúscula, número y símbolo sin caracteres ambiguos.
+ */
+export function generateTemporaryPassword(length = 14): string {
+  const safeLength = Math.max(12, length);
+  const required = [
+    pickRandomChar(UPPER),
+    pickRandomChar(LOWER),
+    pickRandomChar(DIGITS),
+    pickRandomChar(SYMBOLS),
+  ];
+
+  const remaining: string[] = [];
+  for (let i = required.length; i < safeLength; i += 1) {
+    remaining.push(pickRandomChar(ALL_CHARSET));
+  }
+
+  const chars = [...required, ...remaining];
+  // Fisher-Yates shuffle con entropía criptográfica
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const byte = randomBytes(1)[0]!;
+    const j = byte % (i + 1);
+    const tmp = chars[i]!;
+    chars[i] = chars[j]!;
+    chars[j] = tmp;
+  }
+
+  return chars.join("");
 }
 
 /**
@@ -94,6 +146,93 @@ export async function createBrokerAuthAccount(params: {
   };
 }
 
+/**
+ * Crea una cuenta de acceso para un nuevo miembro de equipo con contraseña temporal
+ * generada con crypto.randomBytes y email_confirm: true (ingreso inmediato sin SMTP).
+ */
+export async function createTeamMemberAuthAccount(params: {
+  email: string;
+  fullName: string;
+}): Promise<AuthActionResult<CreatedTeamMemberAuthAccount>> {
+  const admin = createAdminSupabaseClient();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const temporaryPassword = generateTemporaryPassword(14);
+
+  const { data, error } = await admin.auth.admin.createUser({
+    email: normalizedEmail,
+    password: temporaryPassword,
+    email_confirm: true,
+    user_metadata: {
+      full_name: params.fullName.trim(),
+    },
+  });
+
+  if (error || !data.user || !data.user.email) {
+    return {
+      ok: false,
+      error: mapAuthErrorMessage(error?.message),
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      id: data.user.id,
+      email: data.user.email,
+      temporaryPassword,
+    },
+  };
+}
+
+/**
+ * Actualiza la contraseña del usuario autenticado en Auth y desactiva
+ * `must_change_password` en public.users vía service_role (por REVOKE UPDATE en columnas).
+ */
+export async function completeUserPasswordChange(
+  newPassword: string
+): Promise<AuthActionResult<AuthProviderIdentity>> {
+  const identity = await getAuthenticatedIdentity();
+  if (!identity) {
+    return {
+      ok: false,
+      error: "Tu sesión expiró. Vuelve a iniciar sesión.",
+    };
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { error: authError } = await supabase.auth.updateUser({
+    password: newPassword,
+  });
+
+  if (authError) {
+    return {
+      ok: false,
+      error: mapAuthErrorMessage(authError.message),
+    };
+  }
+
+  const admin = createAdminSupabaseClient();
+  const { error: profileError } = await admin
+    .from("users")
+    .update({
+      must_change_password: false,
+      password_changed_at: new Date().toISOString(),
+    })
+    .eq("id", identity.id);
+
+  if (profileError) {
+    return {
+      ok: false,
+      error: `Contraseña actualizada, pero falló el estado de perfil: ${profileError.message}`,
+    };
+  }
+
+  return {
+    ok: true,
+    data: identity,
+  };
+}
+
 export async function deleteBrokerAuthAccount(userId: string): Promise<void> {
   const admin = createAdminSupabaseClient();
   await admin.auth.admin.deleteUser(userId);
@@ -121,9 +260,14 @@ function mapAuthErrorMessage(rawMessage?: string): string {
   if (
     normalized.includes("already been registered") ||
     normalized.includes("already exists") ||
-    normalized.includes("duplicate")
+    normalized.includes("duplicate") ||
+    normalized.includes("email_exists")
   ) {
     return "Ya existe una cuenta registrada con este correo electrónico.";
+  }
+
+  if (normalized.includes("same password") || normalized.includes("different from the old")) {
+    return "La nueva contraseña debe ser diferente a tu contraseña temporal actual.";
   }
 
   if (normalized.includes("password")) {

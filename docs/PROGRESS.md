@@ -1,6 +1,21 @@
 # Progreso del Proyecto — GestAI
 
-- **Fase actual:** Pre-Fase 1 (Validación de BRIEF.md, modelo de datos y plan)
-- **Fases completadas:** Ninguna
-- **Migraciones aplicadas vía Supabase CLI:** Ninguna
-- **Pendientes antes de Fase 2:** Enlazar Supabase CLI (`npx supabase link`) y cargar `.env.local`
+- **Fase actual:** Fase 2 completada (Base standalone, `/change-password`, 11 secciones y *Mi equipo* 100% persistido) -> Lista para proponer **Fase 3** (*Mis propiedades* y *Contactos 360°*)
+- **Fases completadas:**
+  - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
+    - Aplicada `supabase/migrations/20261203152000_gestai_v1_schema_rls.sql` en Supabase Cloud (`knhfoigpqouxlhtpwkjg`) vía `npx supabase db push --remote --yes`.
+    - Generados los tipos reales en `src/shared/db/database.generated.ts` y `src/shared/db/types.ts`.
+    - Alineado `src/shared/storage/index.ts` al prefijo `{orgId}/{folder}/{uuid}-{file}`.
+  - **Fase 2 — Base standalone, Auth + `/change-password`, 11 secciones y *Mi equipo* (RBAC dinámico + Chat interno):**
+    - Configurado `output: "standalone"` en `next.config.ts` listo para Docker/VPS.
+    - Agregada la 11ª sección oficial **Facturación** (`/billing`) y permisos `billing:read` / `billing:write` en `src/shared/auth/permissions.ts`.
+    - Implementado cambio obligatorio de contraseña en primer ingreso (`/change-password` cuando `users.must_change_password = true`), actualizando Auth y `public.users` vía `service_role` exclusivamente dentro de `src/shared/auth/provider.ts`, sin loops de redirección y con cierre de sesión permitido.
+    - Construido el módulo **Mi equipo** (`/team`) conectado 100% a Supabase: sub-barra de filtros por rol, CRUD de roles dinámicos con matriz granular de permisos y protección anti-escalada sobre `is_system_owner = true`, alta de miembros con contraseña temporal única generada con `crypto.randomBytes` (`email_confirm: true`, sin guardar clave en DB ni `audit_logs`), acciones reales (`Asignar tarea` -> `tasks`, `Enviar mensaje` -> `team_messages` directo, `Historial` -> `tasks` + `audit_logs`, `Gestionar` -> edición de rol/estado + lectura real de `service_reviews` 1–10) y **Chat interno de equipo** (`General` y `Directo`).
+- **Migraciones aplicadas vía Supabase CLI:**
+  - `20261203152000_gestai_v1_schema_rls.sql`
+- **Estado de simulaciones / pendientes:**
+  - Los 3 KPIs del Dashboard (`getDashboardMetrics`) retornan `0` hasta conectar `contracts` y `financial_entries` en Fase 8.
+  - El drawer inicial de Gest AI aún opera con parser local determinístico hasta integrar la capa LLM agnóstica (Vercel AI SDK -> Gemini/OpenAI) en Fase 7.
+  - Las reseñas 1–10 (`service_reviews`) muestran estado vacío real hasta conectar el flujo post-visita vía WhatsApp en Fases 5 y 6.
+  - El alta de miembros entrega credenciales temporales en pantalla sin envío SMTP (envío por correo opcional en Fase 8).
+- **Próximo paso (Fase 3):** Presentar resumen de 3 líneas al Product Owner antes de editar código (*Mis propiedades* con `shared/storage` y *Contactos 360°* multi-rol).

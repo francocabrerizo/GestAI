@@ -60,6 +60,7 @@ const ROUTE_CONTEXT_LABELS: Record<string, string> = {
   "/chat": "Chat",
   "/leases": "Alquileres",
   "/maintenance": "Mantenimiento",
+  "/billing": "Facturación",
   "/calendar": "Calendario",
   "/ai": "Gest AI",
 };

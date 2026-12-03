@@ -9,6 +9,7 @@ export type NavIconKey =
   | "chat"
   | "leases"
   | "maintenance"
+  | "billing"
   | "calendar"
   | "ai";
 
@@ -20,6 +21,7 @@ export interface CrmNavItem {
   description: string;
 }
 
+/** 11 secciones oficiales de la barra lateral (BRIEF.md) */
 export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
   {
     label: "Dashboard",
@@ -47,7 +49,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     href: "/team",
     permission: PERMISSIONS.TEAM_MANAGE,
     icon: "team",
-    description: "Gestión de brokers, roles dinámicos y permisos por organización.",
+    description: "Gestión de brokers, roles dinámicos, permisos y chat interno.",
   },
   {
     label: "Mi embudo",
@@ -61,21 +63,28 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     href: "/chat",
     permission: PERMISSIONS.CHAT_WRITE,
     icon: "chat",
-    description: "Conversaciones omnicanal con clientes y seguimiento asistido.",
+    description: "Conversaciones omnicanal con clientes y Human Takeover.",
   },
   {
     label: "Alquileres",
     href: "/leases",
     permission: PERMISSIONS.LEASES_READ,
     icon: "leases",
-    description: "Contratos vigentes, ajustes IPC/ICL y control de cobranzas.",
+    description: "Contratos vigentes, ajustes ICL/IPC y control de cobranzas.",
   },
   {
     label: "Mantenimiento",
     href: "/maintenance",
     permission: PERMISSIONS.MAINTENANCE_WRITE,
     icon: "maintenance",
-    description: "Tickets de reparación, presupuestos y proveedores.",
+    description: "Órdenes de trabajo, técnicos y calificaciones post-visita.",
+  },
+  {
+    label: "Facturación",
+    href: "/billing",
+    permission: PERMISSIONS.BILLING_READ,
+    icon: "billing",
+    description: "Ingresos, comisiones, liquidaciones, comprobantes y costos.",
   },
   {
     label: "Calendario",

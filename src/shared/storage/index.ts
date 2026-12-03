@@ -72,7 +72,7 @@ export function buildRelativeStoragePath(
   const uniquePrefix = crypto.randomUUID();
 
   return assertRelativeStoragePath(
-    `orgs/${safeOrg}/${safeFolder || "general"}/${uniquePrefix}-${safeFile}`
+    `${safeOrg}/${safeFolder || "general"}/${uniquePrefix}-${safeFile}`
   );
 }
 

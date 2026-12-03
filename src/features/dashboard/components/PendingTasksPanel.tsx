@@ -9,7 +9,11 @@ import {
   Loader2,
   Plus,
 } from "lucide-react";
-import type { TaskPriority, TaskRow } from "@/shared/db/types";
+import {
+  normalizeTaskPriority,
+  type TaskPriority,
+  type TaskRow,
+} from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { completeTaskAction, createTaskAction } from "../actions";
 import { sortTasksByPriority, TASK_PRIORITY_META } from "../domain";
@@ -203,7 +207,7 @@ export function PendingTasksPanel({ initialTasks }: PendingTasksPanelProps) {
         ) : (
           <ul className="space-y-2">
             {tasks.map((task) => {
-              const meta = TASK_PRIORITY_META[task.priority];
+              const meta = TASK_PRIORITY_META[normalizeTaskPriority(task.priority)];
               const isBusy = Boolean(completingIds[task.id]);
 
               return (

@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Receipt,
   Sparkles,
   Users,
   UserSquare2,
@@ -42,6 +43,7 @@ const ICON_MAP: Record<NavIconKey, typeof LayoutDashboard> = {
   chat: MessageSquare,
   leases: FileKey2,
   maintenance: Wrench,
+  billing: Receipt,
   calendar: Calendar,
   ai: Sparkles,
 };

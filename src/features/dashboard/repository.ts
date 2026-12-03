@@ -1,10 +1,11 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
-import type {
-  Currency,
-  DailyScheduleItemRow,
-  TaskPriority,
-  TaskRow,
+import {
+  normalizeCurrency,
+  type Currency,
+  type DailyScheduleItemRow,
+  type TaskPriority,
+  type TaskRow,
 } from "@/shared/db/types";
 import {
   computeCollectionProgress,
@@ -30,7 +31,9 @@ export async function getDashboardMetrics(
     .eq("id", orgId)
     .maybeSingle();
 
-  const currency: Currency = org?.default_currency ?? fallbackCurrency;
+  const currency: Currency = org?.default_currency
+    ? normalizeCurrency(org.default_currency)
+    : fallbackCurrency;
   const rentedPropertiesCount = 0;
   const paidPropertiesCount = 0;
   const collectedAmount = 0;

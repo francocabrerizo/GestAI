@@ -1,7 +1,12 @@
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
-import type { Currency, Region } from "@/shared/db/types";
+import {
+  normalizeCurrency,
+  normalizeRegion,
+  type Currency,
+  type Region,
+} from "@/shared/db/types";
 import {
   ALL_PERMISSIONS,
   isPermissionKey,
@@ -13,6 +18,8 @@ export interface AuthUser {
   id: string;
   email: string;
   fullName: string;
+  phone: string | null;
+  mustChangePassword: boolean;
 }
 
 export interface AuthOrganization {
@@ -46,6 +53,11 @@ export interface AuthContext {
   permissions: PermissionKey[];
 }
 
+export interface GetAuthContextOptions {
+  /** Permitido únicamente en /change-password y su Server Action. */
+  allowPendingPasswordChange?: boolean;
+}
+
 const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
   const identity = await getAuthenticatedIdentity();
   if (!identity) {
@@ -57,7 +69,7 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
   const [userRes, membershipRes] = await Promise.all([
     supabase
       .from("users")
-      .select("id, email, full_name")
+      .select("id, email, full_name, phone, must_change_password")
       .eq("id", identity.id)
       .maybeSingle(),
     supabase
@@ -70,7 +82,12 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
       .maybeSingle(),
   ]);
 
-  if (userRes.error || !userRes.data || membershipRes.error || !membershipRes.data) {
+  if (
+    userRes.error ||
+    !userRes.data ||
+    membershipRes.error ||
+    !membershipRes.data
+  ) {
     return null;
   }
 
@@ -110,13 +127,15 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
       id: userRes.data.id,
       email: userRes.data.email,
       fullName: userRes.data.full_name,
+      phone: userRes.data.phone,
+      mustChangePassword: userRes.data.must_change_password,
     },
     organization: {
       id: orgRes.data.id,
       name: orgRes.data.name,
       slug: orgRes.data.slug,
-      defaultRegion: orgRes.data.default_region,
-      defaultCurrency: orgRes.data.default_currency,
+      defaultRegion: normalizeRegion(orgRes.data.default_region),
+      defaultCurrency: normalizeCurrency(orgRes.data.default_currency),
     },
     member: {
       id: membership.id,
@@ -139,7 +158,9 @@ export async function getOptionalAuthContext(): Promise<AuthContext | null> {
   return resolveAuthContext();
 }
 
-export async function getAuthContext(): Promise<AuthContext> {
+export async function getAuthContext(
+  options?: GetAuthContextOptions
+): Promise<AuthContext> {
   const identity = await getAuthenticatedIdentity();
   if (!identity) {
     redirect("/login");
@@ -149,5 +170,10 @@ export async function getAuthContext(): Promise<AuthContext> {
   if (!ctx) {
     redirect("/login?reason=session_incomplete");
   }
+
+  if (ctx.user.mustChangePassword && !options?.allowPendingPasswordChange) {
+    redirect("/change-password");
+  }
+
   return ctx;
 }
