@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { AlertCircle, ArrowRight, KeyRound, Loader2, LogOut } from "lucide-react";
+import { FormSubmitButton } from "@/shared/ui";
 import { changePasswordAction, logoutAction } from "../actions";
 import type { AuthFormState } from "../schema";
 
@@ -25,9 +26,9 @@ export function ChangePasswordForm({
     <div className="space-y-5">
       <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-800 dark:border-emerald-400/20 dark:bg-emerald-400/10 dark:text-emerald-300">
         <KeyRound className="h-4 w-4 shrink-0" />
-        <div>
-          <p className="font-medium">{organizationName}</p>
-          <p className="text-[11px] opacity-85">Cuenta: {userEmail}</p>
+        <div className="min-w-0">
+          <p className="truncate font-medium">{organizationName}</p>
+          <p className="truncate text-[11px] opacity-85">Cuenta: {userEmail}</p>
         </div>
       </div>
 
@@ -52,9 +53,10 @@ export function ChangePasswordForm({
             type="password"
             autoComplete="new-password"
             required
+            disabled={isPending}
             minLength={8}
             placeholder="Mínimo 8 caracteres"
-            className="h-11 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
+            className="h-11 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 disabled:opacity-60 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
           />
           {state.fieldErrors?.newPassword?.[0] ? (
             <p className="text-xs text-red-600 dark:text-red-400">
@@ -76,9 +78,10 @@ export function ChangePasswordForm({
             type="password"
             autoComplete="new-password"
             required
+            disabled={isPending}
             minLength={8}
             placeholder="Repite tu nueva contraseña"
-            className="h-11 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
+            className="h-11 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 disabled:opacity-60 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
           />
           {state.fieldErrors?.confirmPassword?.[0] ? (
             <p className="text-xs text-red-600 dark:text-red-400">
@@ -107,13 +110,13 @@ export function ChangePasswordForm({
       </form>
 
       <form action={logoutAction} className="pt-1">
-        <button
-          type="submit"
-          className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-full border border-zinc-200/80 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+        <FormSubmitButton
+          pendingLabel="Cerrando sesión..."
+          className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-full border border-zinc-200/80 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-60 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
         >
           <LogOut className="h-3.5 w-3.5" />
           Cerrar sesión
-        </button>
+        </FormSubmitButton>
       </form>
     </div>
   );

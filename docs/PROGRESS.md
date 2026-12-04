@@ -1,6 +1,6 @@
-# Progreso del Proyecto — GestAI
+# Progreso del Proyecto — Gest
 
-- **Fase actual:** **GestAI v1 COMPLETADO + Auditoría de Hardening Pre-QA 100% APROBADA** (Paso 0 + Fases 1 a 8 + Hardening Post-Fase 8 verificados con 0 errores y 13/13 tests Vitest)
+- **Fase actual:** **Gest v1 COMPLETADO + Hardening + Revisión QA + Rediseño UX/UI v2 Etapa A y Etapa B Pantalla 1 (`/properties`) 100% VERIFICADOS** (0 errores en `vitest`, `tsc`, `lint` y `build`)
 - **Fases completadas:**
   - **Paso 0 — Bugfix `Date.now()` en Next.js 16.5:** Desactivados `cacheComponents` y `partialPrefetching` en `next.config.ts` para renderizado dinámico por sesión (`ƒ`) en el árbol `(crm)`. Verificado con `tsc` y `build` (0 errores).
   - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
@@ -37,6 +37,24 @@
     - Integridad financiera en centavos enteros (`contracts/domain.ts`) e idempotencia mensual contra cobros/liquidaciones duplicados (`contracts/repository.ts`).
     - Íconos PWA PNG reales (`icon-192.png`, `icon-512.png`, `apple-touch-icon.png`) y emisor server-side Web Push (`src/shared/notifications/push.ts`) conectado a mensajes entrantes y nuevas propuestas IA.
     - Suite automatizada Vitest (`src/features/contracts/domain.test.ts` + `src/shared/lib/dates.test.ts`) con 13/13 tests en verde. Verificado con `vitest`, `tsc`, `lint` y `build` (0 errores).
+  - **Revisión Integral de QA y Diseño UI/UX (Estándar SaaS B2B + Branding *Gest* / *Gest AI*):**
+    - Corregidos 12 bugs reales de QA (aislamiento de detalle en `/properties`, mismatch del filtro `Activas` en `/maintenance`, fuga de apertura modal por query string en `/calendar` solo-lectura, gating `ai:use` en CTAs de IA, errores ocultos detrás de modales, confirmación en acciones destructivas de `/billing` y `/team`, error silenciado en Historial 360°, `crypto.randomUUID()` en cliente HTTP LAN, precisión de centavos en `formatMoney`, zona horaria unificada y protección contra doble submit).
+    - Consolidado sistema de primitivos UI en `src/shared/ui/` (`GestBrandMark`, `Modal`, `ConfirmDialog`, `SafeImage`, `EmptyState`, `InlineAlert`, `FormSubmitButton`) eliminando el 100% de `window.confirm()`, `<img>` sin fallback y código muerto (`FutureModuleView.tsx`).
+    - Aplicada identidad **Gest** (software, Auth, Sidebar, PWA y PDFs) reservando **Gest AI** exclusivamente para el copiloto y herramientas de IA, junto con contraste AA en Dark/Light Mode y ergonomía móvil PWA (`375–430px`).
+    - Verificado con `npx vitest run` (13/13), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone). Migración SQL intacta.
+  - **Rediseño UX/UI v2 — Etapa A: Chasis Global + Dashboard (Bloque 0):**
+    - Documentado el plan completo en `docs/UX_AUDIT_DESIGN.md` bajo las 8 Reglas de Shneiderman y 3 de Mandel.
+    - Implementado sistema de elevación tonal Negro & Verde Esmeralda en `src/app/globals.css` (`#090A0A` / `#131615` / `#0B0D0C` en Dark · `#F6F8F7` / `#FFFFFF` / `#F1F5F3` en Light AA), foco `:focus-visible` esmeralda y micro-transiciones suaves (`150–200ms`).
+    - Creados 8 primitivos nuevos en `src/shared/ui/` (`SurfaceCard`/`InsetTile`, `Button`, `Badge`, `PageHeader`, `ToastProvider`, `Tooltip`, `CommandPalette` `Ctrl+K`/`/`, `CollectionGauge` 180° SVG) y pulidos los 7 existentes.
+    - Eliminada por completo la Top Bar en escritorio (`lg+`) en `AppShell.tsx`: sidebar colapsable (`248px` ↔ rail `72px` persistido en `localStorage`) con píldora activa sólida verde, indicador vertical derecho de `3px` en rail, `<Link prefetch>`, buscador `CommandPalette` arriba y utilidades compactas (Gest AI, Push PWA con Toasts, Dark/Light, menú de perfil/salir) al pie.
+    - Rediseñado el Dashboard (`/`) en grilla simétrica `7 + 5` sin copy técnico (`"Conectado a PostgreSQL"` eliminado), `CollectionGauge` semicircular animado sobre `%` real, micro-barras esmeralda y **Optimistic UI en 0ms** con rollback automático + Toasts en `PendingTasksPanel.tsx` y `DailySchedulePanel.tsx`.
+    - Cero archivos de lógica, auth, storage, API o migraciones tocados. Verificado con `npx vitest run` (13/13), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone).
+  - **Rediseño UX/UI v2 — Etapa B · Pantalla 1: Mis propiedades (`/properties`):**
+    - Implementados RF-01 a RF-07 y RNF estrictamente dentro de `src/features/properties/**` sin modificar migraciones, `shared/auth`, `shared/storage`, `AppShell` ni las otras 10 pantallas.
+    - Nueva capa compartida `src/features/properties/intake.ts` (`propertyIntakeDraftSchema`, `getMissingPropertyIntakeFields`, `normalizePropertyIntakeToPayload`, `buildSuggestedPropertyTitle`, `formatPropertyCommercialShareText`) lista para alimentar el asistente UI, `ai_action_proposals` y un futuro bot conversacional de WhatsApp, cubierta con 9 tests unitarios en `src/features/properties/intake.test.ts`.
+    - Rediseño integral de `PropertyFormModal.tsx` a asistente guiado de 3 pasos con píldoras táctiles, steppers `− N +`, unidad dinámica `m²`/`sqft`, auto-sugerencia de título, opción discreta hacia Gest AI y lenguaje 100% humano.
+    - Rediseño de `PropertiesClientView.tsx` + `PropertyLightbox.tsx`: sub-barra de categorías con contadores en vivo y `Limpiar filtros`, buscador instantáneo (`/`), filtros operativos y ordenamiento, tarjetas accionables con copia de ficha WhatsApp en 1 clic, panel lateral de 3 pestañas (*Resumen*, *Galería* con drag & drop múltiple + Lightbox `←`/`→`/`Esc`, *Finanzas* con pagos reales + `audit_logs`), Optimistic UI en 0ms con rollback y Toasts, RBAC estricto y ergonomía PWA móvil (`pb-24`).
+    - Verificado con `npx vitest run` (22/22), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone).
 - **Migraciones aplicadas vía Supabase CLI:**
   - `20261203152000_gestai_v1_schema_rls.sql`
 - **Estado de simulaciones / pendientes (cero mock data — solo credenciales externas opcionales para activar integraciones de terceros):**
@@ -44,4 +62,4 @@
   - **LLM (Gest AI):** Cargar `LLM_API_KEY` (`LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) para habilitar el modelo conversacional completo sobre las 6 tools RLS (sin esta clave opera en modo local real sobre PostgreSQL).
   - **Cron VPS:** Configurar `CRON_SECRET` y tareas HTTP hacia `/api/cron/reminders-24h` y `/api/cron/tenant-surveys`.
   - **Web Push PWA:** Cargar `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
-- **Próximo paso:** Revisión funcional por el Product Owner usando `docs/PHASE_CHANGELOG.md` y despliegue en VPS / Coolify.
+- **Próximo paso:** Validación de **Mis propiedades (`/properties`)** en navegador por el Product Owner antes de avanzar a **Etapa B · Pantalla 2: Contactos (`/contacts`)**.

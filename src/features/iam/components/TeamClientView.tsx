@@ -16,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
+import { EmptyState } from "@/shared/ui";
 import { getMemberDetailAction } from "../actions";
 import {
   MEMBER_TYPE_LABELS,
@@ -34,6 +35,7 @@ import { TeamChatPanel } from "./TeamChatPanel";
 
 interface TeamClientViewProps {
   organizationName: string;
+  organizationTimezone: string;
   currentUserId: string;
   currentUserName: string;
   actorIsOwner: boolean;
@@ -44,6 +46,7 @@ interface TeamClientViewProps {
 
 export function TeamClientView({
   organizationName,
+  organizationTimezone,
   currentUserId,
   currentUserName,
   actorIsOwner,
@@ -258,14 +261,11 @@ export function TeamClientView({
           </div>
 
           {filteredMembers.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white p-10 text-center dark:border-white/[0.08] dark:bg-[#111313]">
-              <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                No hay miembros que coincidan con el filtro
-              </p>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Crea un nuevo miembro o selecciona otro rol en la barra lateral.
-              </p>
-            </div>
+            <EmptyState
+              icon={<Users className="h-5 w-5" />}
+              title="No hay miembros que coincidan con el filtro"
+              description="Crea un nuevo miembro o selecciona otro rol en la barra lateral."
+            />
           ) : (
             <div className="space-y-3">
               {filteredMembers.map((member) => {
@@ -405,6 +405,7 @@ export function TeamClientView({
           <TeamChatPanel
             currentUserId={currentUserId}
             currentUserName={currentUserName}
+            organizationTimezone={organizationTimezone}
             members={members}
             initialMessages={messages}
             channelScope={chatScope}
@@ -440,6 +441,7 @@ export function TeamClientView({
           roles={roles}
           actorUserId={currentUserId}
           actorIsOwner={actorIsOwner}
+          organizationTimezone={organizationTimezone}
           detailData={detailData}
           loadingDetail={loadingDetail}
           detailError={detailError}

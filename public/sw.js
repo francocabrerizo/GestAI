@@ -1,4 +1,4 @@
-// GestAI PWA Service Worker — Push Notifications & Lifecycle
+// Gest PWA Service Worker — Push Notifications & Lifecycle
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -11,7 +11,7 @@ self.addEventListener("push", (event) => {
   if (!event.data) return;
 
   let payload = {
-    title: "GestAI",
+    title: "Gest",
     body: "Tienes una nueva actualización operativa en tu CRM.",
     url: "/",
   };

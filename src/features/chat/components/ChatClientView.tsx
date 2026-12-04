@@ -3,7 +3,6 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   AlertTriangle,
   Bot,
   Building2,
@@ -19,12 +18,12 @@ import {
   Sparkles,
   Tag,
   User,
-  X,
 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { InlineAlert, Modal } from "@/shared/ui";
 import {
   assignConversationAgentAction,
   createConversationAction,
@@ -44,12 +43,14 @@ import { ChannelConnectionsModal } from "./ChannelConnectionsModal";
 
 interface ChatClientViewProps {
   data: ChatWorkspaceData;
+  canUseAi: boolean;
   initialConversationId?: string;
   initialContactId?: string;
 }
 
 export function ChatClientView({
   data,
+  canUseAi,
   initialConversationId,
   initialContactId,
 }: ChatClientViewProps) {
@@ -141,7 +142,7 @@ export function ChatClientView({
 
   function handleSendMessage(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeConversation) return;
+    if (!activeConversation || isSending) return;
     const clean = draftBody.trim();
     if (!clean) return;
 
@@ -166,7 +167,7 @@ export function ChatClientView({
   }
 
   function handleToggleAiMode() {
-    if (!activeConversation) return;
+    if (!activeConversation || isMutating) return;
     const nextMode =
       activeConversation.aiMode === "ai_active"
         ? "human_takeover"
@@ -187,7 +188,7 @@ export function ChatClientView({
   }
 
   function handleAssignAgent(agentId: string) {
-    if (!activeConversation) return;
+    if (!activeConversation || isMutating) return;
     setError(null);
     startMutateTransition(async () => {
       const res = await assignConversationAgentAction({
@@ -204,7 +205,7 @@ export function ChatClientView({
 
   function handleCreateConversation(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!newContactId) return;
+    if (!newContactId || isMutating) return;
     setError(null);
     setNotice(null);
 
@@ -241,7 +242,7 @@ export function ChatClientView({
 
   function handleScheduleVisit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeConversation) return;
+    if (!activeConversation || isMutating) return;
     setError(null);
     setNotice(null);
 
@@ -317,14 +318,12 @@ export function ChatClientView({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
               <span className="font-semibold">
-                Integración Zernio pendiente de credenciales:
+                Conexión de canales pendiente:
               </span>{" "}
-              Todas las conversaciones y mensajes se guardan de forma real en
-              Supabase, pero el envío saliente hacia WhatsApp/IG/Messenger
-              quedará en estado <em>En cola</em> hasta configurar{" "}
-              <code className="font-mono">ZERNIO_API_KEY</code> y{" "}
-              <code className="font-mono">ZERNIO_WEBHOOK_SECRET</code> en el
-              entorno.
+              Todas las conversaciones y mensajes se guardan con normalidad,
+              pero el envío saliente hacia WhatsApp, Instagram y Messenger
+              quedará en estado <em>En cola</em> hasta activar la integración de
+              Zernio en el servidor.
             </div>
           </div>
           {data.canManageChannels ? (
@@ -340,23 +339,19 @@ export function ChatClientView({
       ) : null}
 
       {error ? (
-        <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
+        <InlineAlert
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       ) : null}
 
       {notice ? (
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-emerald-700 hover:underline dark:text-emerald-300"
-          >
-            Cerrar
-          </button>
-        </div>
+        <InlineAlert
+          variant="success"
+          message={notice}
+          onDismiss={() => setNotice(null)}
+        />
       ) : null}
 
       {/* Official 3-Column Inbox Layout per BRIEF.md */}
@@ -608,7 +603,7 @@ export function ChatClientView({
 
                         <div
                           className={cn(
-                            "max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed",
+                            "max-w-[85%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[82%]",
                             isOutbound
                               ? isAi
                                 ? "border border-emerald-500/30 bg-emerald-500/15 text-zinc-950 dark:text-zinc-100"
@@ -620,7 +615,7 @@ export function ChatClientView({
                         </div>
 
                         {isOutbound ? (
-                          <span className="mt-1 px-1 text-[10px] text-zinc-400">
+                          <span className="mt-1 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
                             {DELIVERY_STATUS_LABELS[msg.deliveryStatus]}
                           </span>
                         ) : null}
@@ -780,17 +775,19 @@ export function ChatClientView({
                     <Sparkles className="h-3.5 w-3.5" />
                     Sugerencia Gest AI
                   </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openGestAiCopilot(
-                        `Resume la conversación con ${activeConversation.contact.fullName} y sugiéreme una respuesta profesional para avanzar hacia una visita.`
-                      )
-                    }
-                    className="text-[11px] font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
-                  >
-                    Pedir a IA
-                  </button>
+                  {canUseAi ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openGestAiCopilot(
+                          `Resume la conversación con ${activeConversation.contact.fullName} y sugiéreme una respuesta profesional para avanzar hacia una visita.`
+                        )
+                      }
+                      className="text-[11px] font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
+                    >
+                      Pedir a IA
+                    </button>
+                  ) : null}
                 </div>
 
                 {activeConversation.aiSuggestedReply ? (
@@ -851,23 +848,18 @@ export function ChatClientView({
       </div>
 
       {/* Modal: Nueva conversación */}
-      {newChatModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                Iniciar conversación
-              </h2>
-              <button
-                type="button"
-                onClick={() => setNewChatModalOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 dark:border-white/[0.08]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateConversation} className="mt-4 space-y-3.5">
+      <Modal
+        open={newChatModalOpen}
+        onClose={() => {
+          setNewChatModalOpen(false);
+          setError(null);
+        }}
+        title="Iniciar conversación"
+        subtitle="Vincula el hilo a un contacto y opcionalmente a la propiedad consultada."
+        maxWidth="lg"
+        preventClose={isMutating}
+      >
+        <form onSubmit={handleCreateConversation} className="space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                   Contacto *
@@ -955,32 +947,25 @@ export function ChatClientView({
                   {isMutating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : null}
-                  Abrir conversación
+                  {isMutating ? "Abriendo..." : "Abrir conversación"}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      ) : null}
+      </Modal>
 
       {/* Modal: Agendar visita desde el Inbox */}
-      {visitModalOpen && activeConversation ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                Agendar visita
-              </h2>
-              <button
-                type="button"
-                onClick={() => setVisitModalOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 dark:border-white/[0.08]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleScheduleVisit} className="mt-4 space-y-3.5">
+      <Modal
+        open={visitModalOpen && Boolean(activeConversation)}
+        onClose={() => {
+          setVisitModalOpen(false);
+          setError(null);
+        }}
+        title="Agendar visita"
+        subtitle="Se sincronizará con Calendario, Cronograma de hoy y embudo."
+        maxWidth="md"
+        preventClose={isMutating}
+      >
+        <form onSubmit={handleScheduleVisit} className="space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                   Título de la visita *
@@ -1059,13 +1044,11 @@ export function ChatClientView({
                   {isMutating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : null}
-                  Confirmar visita
+                  {isMutating ? "Agendando..." : "Confirmar visita"}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      ) : null}
+      </Modal>
 
       {/* Modal: Channel Connections */}
       {channelsModalOpen ? (

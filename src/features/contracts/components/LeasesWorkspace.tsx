@@ -37,5 +37,10 @@ export async function LeasesWorkspace() {
     canWriteBilling: hasPermission(auth, PERMISSIONS.BILLING_WRITE),
   });
 
-  return <LeasesClientView data={data} />;
+  return (
+    <LeasesClientView
+      data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
+    />
+  );
 }

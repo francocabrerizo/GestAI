@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "GestAI — CRM Broker Inmobiliario",
-    short_name: "GestAI",
+    name: "Gest — CRM Broker Inmobiliario",
+    short_name: "Gest",
     description:
       "Plataforma inteligente de gestión inmobiliaria multi-tenant con Inbox multicanal, alquileres y copiloto Gest AI.",
     start_url: "/",

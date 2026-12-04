@@ -15,14 +15,23 @@ import {
   normalizeAreaUnit,
   normalizePropertyCategory,
   normalizePropertyStatus,
+  normalizePropertyType,
+  PROPERTY_AUDIT_ACTION_LABELS,
+  PROPERTY_STATUS_LABELS,
+  VALID_STATUSES_BY_OPERATION,
   type PropertyActiveLeaseInfo,
+  type PropertyAuditItem,
   type PropertyDetailData,
   type PropertyFormOptions,
   type PropertyListItem,
   type PropertyMediaItem,
   type PropertyPaymentHistoryItem,
 } from "./domain";
-import type { CreatePropertyInput, UpdatePropertyInput } from "./schema";
+import type {
+  CreatePropertyInput,
+  QuickUpdatePropertyInput,
+  UpdatePropertyInput,
+} from "./schema";
 
 const ALLOWED_MEDIA_MIMES = new Set([
   "image/jpeg",
@@ -152,16 +161,20 @@ export async function listOrganizationProperties(
 
   const mediaByProperty = new Map<
     string,
-    { coverPath: string | null; count: number }
+    { coverPath: string | null; count: number; imageCount: number }
   >();
   for (const row of mediaRes.data ?? []) {
     const entry = mediaByProperty.get(row.property_id) ?? {
       coverPath: null,
       count: 0,
+      imageCount: 0,
     };
     entry.count += 1;
-    if (!entry.coverPath && row.media_type === "image") {
-      entry.coverPath = row.storage_path;
+    if (row.media_type === "image") {
+      entry.imageCount += 1;
+      if (!entry.coverPath) {
+        entry.coverPath = row.storage_path;
+      }
     }
     mediaByProperty.set(row.property_id, entry);
   }
@@ -204,7 +217,7 @@ export async function listOrganizationProperties(
       code: p.code,
       title: p.title,
       description: p.description,
-      propertyType: p.property_type,
+      propertyType: normalizePropertyType(p.property_type),
       operationType: (p.operation_type === "rent"
         ? "rent"
         : "sale") as PropertyOperationType,
@@ -232,6 +245,7 @@ export async function listOrganizationProperties(
       assignedAgentName: agent?.full_name ?? null,
       coverSignedUrl: signedCoverUrls[index] ?? null,
       mediaCount: mediaByProperty.get(p.id)?.count ?? 0,
+      imageCount: mediaByProperty.get(p.id)?.imageCount ?? 0,
       activeLease: activeLeaseByProperty.get(p.id) ?? null,
       createdAt: p.created_at,
     };
@@ -244,35 +258,54 @@ export async function getPropertyPanelDetail(
 ): Promise<PropertyDetailData> {
   const supabase = await createServerSupabaseClient();
 
-  const [mediaRes, contractRes, paymentsRes] = await Promise.all([
-    supabase
-      .from("property_media")
-      .select("id, storage_path, media_type, mime_type, is_cover, sort_order, created_at")
-      .eq("organization_id", organizationId)
-      .eq("property_id", propertyId)
-      .order("is_cover", { ascending: false })
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("contracts")
-      .select(
-        "id, status, monthly_rent, currency, start_date, end_date, tenant_contact_id"
-      )
-      .eq("organization_id", organizationId)
-      .eq("property_id", propertyId)
-      .in("status", ["active", "expiring"])
-      .is("deleted_at", null)
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from("financial_entries")
-      .select(
-        "id, entry_type, status, amount, currency, period_month, due_date, paid_at, description"
-      )
-      .eq("organization_id", organizationId)
-      .eq("property_id", propertyId)
-      .order("created_at", { ascending: false })
-      .limit(12),
-  ]);
+  const [mediaRes, contractRes, paymentsRes, propAuditRes, mediaAuditRes] =
+    await Promise.all([
+      supabase
+        .from("property_media")
+        .select(
+          "id, storage_path, media_type, mime_type, is_cover, sort_order, created_at"
+        )
+        .eq("organization_id", organizationId)
+        .eq("property_id", propertyId)
+        .order("is_cover", { ascending: false })
+        .order("sort_order", { ascending: true }),
+      supabase
+        .from("contracts")
+        .select(
+          "id, status, monthly_rent, currency, start_date, end_date, tenant_contact_id"
+        )
+        .eq("organization_id", organizationId)
+        .eq("property_id", propertyId)
+        .in("status", ["active", "expiring"])
+        .is("deleted_at", null)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("financial_entries")
+        .select(
+          "id, entry_type, status, amount, currency, period_month, due_date, paid_at, description"
+        )
+        .eq("organization_id", organizationId)
+        .eq("property_id", propertyId)
+        .order("created_at", { ascending: false })
+        .limit(12),
+      supabase
+        .from("audit_logs")
+        .select("id, action, actor_type, created_at, metadata")
+        .eq("organization_id", organizationId)
+        .eq("entity_type", "property")
+        .eq("entity_id", propertyId)
+        .order("created_at", { ascending: false })
+        .limit(12),
+      supabase
+        .from("audit_logs")
+        .select("id, action, actor_type, created_at, metadata")
+        .eq("organization_id", organizationId)
+        .eq("entity_type", "property_media")
+        .contains("metadata", { property_id: propertyId })
+        .order("created_at", { ascending: false })
+        .limit(8),
+    ]);
 
   const mediaRows = mediaRes.data ?? [];
   const media: PropertyMediaItem[] = await Promise.all(
@@ -329,7 +362,55 @@ export async function getPropertyPanelDetail(
     })
   );
 
-  return { media, activeLease, payments };
+  const rawAuditRows = [
+    ...(propAuditRes.data ?? []),
+    ...(mediaAuditRes.data ?? []),
+  ];
+  const seenAuditIds = new Set<string>();
+  const auditLogs: PropertyAuditItem[] = rawAuditRows
+    .filter((row) => {
+      if (seenAuditIds.has(row.id)) return false;
+      seenAuditIds.add(row.id);
+      return true;
+    })
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, 12)
+    .map((row) => {
+      const meta =
+        row.metadata &&
+        typeof row.metadata === "object" &&
+        !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : null;
+
+      let detail: string | null = null;
+      if (row.action === "property.status_changed" && typeof meta?.status === "string") {
+        const nextStatus = normalizePropertyStatus(meta.status);
+        detail = `Estado: ${PROPERTY_STATUS_LABELS[nextStatus]}`;
+      } else if (row.action === "property.agent_assigned") {
+        detail =
+          typeof meta?.assigned_agent_name === "string" &&
+          meta.assigned_agent_name.trim()
+            ? `Responsable: ${meta.assigned_agent_name}`
+            : "Sin responsable asignado";
+      } else if (
+        row.action === "property_media.uploaded" &&
+        typeof meta?.media_type === "string"
+      ) {
+        detail = meta.media_type === "document" ? "Documento PDF" : "Foto de galería";
+      }
+
+      return {
+        id: row.id,
+        action: row.action,
+        label: PROPERTY_AUDIT_ACTION_LABELS[row.action] ?? "Movimiento registrado",
+        actorType: row.actor_type,
+        createdAt: row.created_at,
+        detail,
+      };
+    });
+
+  return { media, activeLease, payments, auditLogs };
 }
 
 export async function createOrganizationProperty(params: {
@@ -459,6 +540,111 @@ export async function updateOrganizationProperty(params: {
     },
     supabase
   );
+}
+
+export async function quickUpdateOrganizationProperty(params: {
+  organizationId: string;
+  actorUserId: string;
+  input: QuickUpdatePropertyInput;
+}): Promise<{
+  status: PropertyListItem["status"];
+  category: PropertyListItem["category"];
+  assignedAgentId: string | null;
+}> {
+  const supabase = await createServerSupabaseClient();
+  const { propertyId, status, assignedAgentId } = params.input;
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("properties")
+    .select("id, title, operation_type, status, assigned_agent_id")
+    .eq("id", propertyId)
+    .eq("organization_id", params.organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (fetchError || !existing) {
+    throw new Error("No encontramos esta propiedad en tu cartera.");
+  }
+
+  const operationType: PropertyOperationType =
+    existing.operation_type === "rent" ? "rent" : "sale";
+
+  if (
+    status !== undefined &&
+    !VALID_STATUSES_BY_OPERATION[operationType].includes(status)
+  ) {
+    throw new Error(
+      operationType === "rent"
+        ? "Ese estado no corresponde a una propiedad en alquiler."
+        : "Ese estado no corresponde a una propiedad en venta o comprada."
+    );
+  }
+
+  const patch: {
+    status?: PropertyListItem["status"];
+    assigned_agent_id?: string | null;
+  } = {};
+  if (status !== undefined) {
+    patch.status = status;
+  }
+  if (assignedAgentId !== undefined) {
+    patch.assigned_agent_id = assignedAgentId;
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from("properties")
+    .update(patch)
+    .eq("id", propertyId)
+    .eq("organization_id", params.organizationId)
+    .is("deleted_at", null)
+    .select("id, title, status, category, assigned_agent_id")
+    .single();
+
+  if (updateError || !updated) {
+    throw new Error(
+      `No se pudo guardar el cambio: ${updateError?.message ?? "error inesperado"}`
+    );
+  }
+
+  let agentName: string | null = null;
+  if (assignedAgentId !== undefined && updated.assigned_agent_id) {
+    const { data: agentRow } = await supabase
+      .from("users")
+      .select("full_name")
+      .eq("id", updated.assigned_agent_id)
+      .maybeSingle();
+    agentName = agentRow?.full_name ?? null;
+  }
+
+  const action =
+    status !== undefined && status !== existing.status
+      ? "property.status_changed"
+      : "property.agent_assigned";
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action,
+      entityType: "property",
+      entityId: updated.id,
+      metadata: {
+        title: updated.title,
+        status: updated.status,
+        category: updated.category,
+        assigned_agent_id: updated.assigned_agent_id,
+        assigned_agent_name: agentName,
+      },
+    },
+    supabase
+  );
+
+  return {
+    status: normalizePropertyStatus(updated.status),
+    category: normalizePropertyCategory(updated.category),
+    assignedAgentId: updated.assigned_agent_id,
+  };
 }
 
 export async function softDeleteOrganizationProperty(params: {
@@ -598,6 +784,7 @@ export async function uploadPropertyMediaAsset(params: {
 
 export async function setPropertyCoverAsset(params: {
   organizationId: string;
+  actorUserId?: string;
   propertyId: string;
   mediaId: string;
 }): Promise<void> {
@@ -619,6 +806,21 @@ export async function setPropertyCoverAsset(params: {
   if (error) {
     throw new Error(`No se pudo definir la portada: ${error.message}`);
   }
+
+  if (params.actorUserId) {
+    await recordAuditLog(
+      {
+        organizationId: params.organizationId,
+        actorType: "user",
+        actorId: params.actorUserId,
+        action: "property_media.cover_updated",
+        entityType: "property",
+        entityId: params.propertyId,
+        metadata: { media_id: params.mediaId },
+      },
+      supabase
+    );
+  }
 }
 
 export async function deletePropertyMediaAsset(params: {
@@ -631,7 +833,7 @@ export async function deletePropertyMediaAsset(params: {
 
   const { data: media, error: lookupError } = await supabase
     .from("property_media")
-    .select("id, storage_path")
+    .select("id, storage_path, is_cover")
     .eq("id", params.mediaId)
     .eq("organization_id", params.organizationId)
     .eq("property_id", params.propertyId)
@@ -651,6 +853,26 @@ export async function deletePropertyMediaAsset(params: {
 
   if (deleteError) {
     throw new Error(`No se pudo eliminar el registro de media: ${deleteError.message}`);
+  }
+
+  if (media.is_cover) {
+    const { data: nextImage } = await supabase
+      .from("property_media")
+      .select("id")
+      .eq("organization_id", params.organizationId)
+      .eq("property_id", params.propertyId)
+      .eq("media_type", "image")
+      .order("sort_order", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (nextImage) {
+      await supabase
+        .from("property_media")
+        .update({ is_cover: true })
+        .eq("id", nextImage.id)
+        .eq("organization_id", params.organizationId);
+    }
   }
 
   await recordAuditLog(

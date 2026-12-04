@@ -4,7 +4,6 @@ import { useMemo, useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   Building2,
   Calendar,
   ChevronDown,
@@ -24,8 +23,12 @@ import {
 import type { DealStage } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { shiftIsoDateDays } from "@/shared/lib/dates";
-import { formatDateTimeEs, formatMoney } from "@/shared/lib/format";
+import {
+  formatDateTimeInTimezone,
+  shiftIsoDateDays,
+} from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
+import { ConfirmDialog, InlineAlert } from "@/shared/ui";
 import {
   assignDealAgentAction,
   deleteDealAction,
@@ -44,6 +47,7 @@ import { DealFormModal } from "./DealFormModal";
 
 interface PipelineClientViewProps {
   data: PipelineWorkspaceData;
+  canUseAi: boolean;
 }
 
 type OptimisticAction =
@@ -56,7 +60,10 @@ type OptimisticAction =
     }
   | { type: "delete"; dealId: string };
 
-export function PipelineClientView({ data }: PipelineClientViewProps) {
+export function PipelineClientView({
+  data,
+  canUseAi,
+}: PipelineClientViewProps) {
   const router = useRouter();
   const [deals, applyDealsOptimistic] = useOptimistic(
     data.deals,
@@ -98,10 +105,12 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
   const [dragOverStage, setDragOverStage] = useState<DealStage | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingDeal, setEditingDeal] = useState<DealCardItem | null>(null);
+  const [confirmDeleteDeal, setConfirmDeleteDeal] =
+    useState<DealCardItem | null>(null);
   const [modalDefaultStage, setModalDefaultStage] =
     useState<DealStage>("ai_qualified");
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [, startTransition] = useTransition();
+  const [isMutating, startTransition] = useTransition();
 
   const unassignedTotal = useMemo(
     () => deals.filter((d) => !d.assignedTo).length,
@@ -200,22 +209,19 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
     });
   }
 
-  function handleDelete(deal: DealCardItem) {
-    if (
-      !window.confirm(
-        `¿Deseas archivar la oportunidad "${deal.title}" del embudo?`
-      )
-    ) {
-      return;
-    }
+  function executeDelete() {
+    if (!confirmDeleteDeal || !data.canWrite || isMutating) return;
+    const target = confirmDeleteDeal;
 
     setFeedbackError(null);
     startTransition(async () => {
-      applyDealsOptimistic({ type: "delete", dealId: deal.id });
-      const res = await deleteDealAction(deal.id);
+      applyDealsOptimistic({ type: "delete", dealId: target.id });
+      const res = await deleteDealAction(target.id);
       if (!res.ok) {
         setFeedbackError(res.error ?? "No se pudo eliminar la oportunidad.");
+        return;
       }
+      setConfirmDeleteDeal(null);
       router.refresh();
     });
   }
@@ -270,14 +276,16 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleAnalyzePipelineWithAi}
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Analizar con Gest AI
-          </button>
+          {canUseAi ? (
+            <button
+              type="button"
+              onClick={handleAnalyzePipelineWithAi}
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Analizar con Gest AI
+            </button>
+          ) : null}
 
           {data.canWrite ? (
             <button
@@ -401,14 +409,14 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
               ))}
             </select>
 
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
               <input
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar lead o propiedad..."
-                className="h-9 w-48 rounded-full border border-zinc-200/80 bg-[#F7F9F8] pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none sm:w-56 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                className="h-9 w-full rounded-full border border-zinc-200/80 bg-[#F7F9F8] pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none sm:w-56 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
               />
             </div>
           </div>
@@ -454,10 +462,12 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
         </div>
 
         {feedbackError ? (
-          <div className="mt-3 flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2 text-xs text-red-700 dark:text-red-300">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{feedbackError}</span>
-          </div>
+          <InlineAlert
+            variant="error"
+            message={feedbackError}
+            onDismiss={() => setFeedbackError(null)}
+            className="mt-3"
+          />
         ) : null}
       </section>
 
@@ -473,6 +483,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
             <section
               key={column.key}
               onDragOver={(e) => {
+                if (!data.canWrite) return;
                 e.preventDefault();
                 setDragOverStage(column.key);
               }}
@@ -533,7 +544,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
               {/* Cards */}
               <div className="flex-1 space-y-2.5">
                 {columnDeals.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-zinc-200/80 bg-[#F7F9F8]/60 px-3 py-8 text-center text-[11px] text-zinc-400 dark:border-white/[0.07] dark:bg-[#090A0A]/40 dark:text-zinc-500">
+                  <div className="rounded-2xl border border-dashed border-zinc-200/80 bg-[#F7F9F8]/60 px-3 py-8 text-center text-[11px] text-zinc-500 dark:border-white/[0.07] dark:bg-[#090A0A]/40 dark:text-zinc-400">
                     Sin oportunidades en esta etapa.
                   </div>
                 ) : (
@@ -567,7 +578,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                             onClick={() => toggleExpanded(deal.id)}
                             className="min-w-0 flex-1 text-left"
                           >
-                            <h3 className="text-xs font-semibold leading-snug text-zinc-950 dark:text-zinc-100">
+                            <h3 className="break-words text-xs font-semibold leading-snug text-zinc-950 dark:text-zinc-100">
                               {deal.title}
                             </h3>
                           </button>
@@ -619,7 +630,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                               {formatMoney(deal.estimatedValue, deal.currency)}
                             </span>
                           ) : (
-                            <span className="text-[10px] text-zinc-400">
+                            <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
                               {DEAL_STATUS_LABELS[deal.status]}
                             </span>
                           )}
@@ -645,7 +656,7 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                               <span className="font-semibold text-zinc-700 dark:text-zinc-300">
                                 Próximo paso:
                               </span>
-                              <p className="mt-0.5 text-zinc-600 dark:text-zinc-400">
+                              <p className="mt-0.5 break-words text-zinc-600 dark:text-zinc-400">
                                 {deal.nextStep || "Sin próximo paso definido."}
                               </p>
                             </div>
@@ -654,10 +665,11 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                               <span className="font-semibold text-zinc-700 dark:text-zinc-300">
                                 Último estado:
                               </span>
-                              <p className="mt-0.5 text-zinc-600 dark:text-zinc-400">
+                              <p className="mt-0.5 break-words text-zinc-600 dark:text-zinc-400">
                                 {deal.lastStatusNote ||
-                                  `Actualizado el ${formatDateTimeEs(
-                                    deal.stageChangedAt
+                                  `Actualizado el ${formatDateTimeInTimezone(
+                                    deal.stageChangedAt,
+                                    data.organizationTimezone
                                   )}`}
                               </p>
                             </div>
@@ -668,17 +680,21 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                                   <Sparkles className="h-3 w-3" />
                                   Resumen por Gest AI
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleAnalyzeDealWithAi(deal)}
-                                  className="text-[10px] font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
-                                >
-                                  Analizar
-                                </button>
+                                {canUseAi ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAnalyzeDealWithAi(deal)
+                                    }
+                                    className="text-[10px] font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
+                                  >
+                                    Analizar
+                                  </button>
+                                ) : null}
                               </div>
-                              <p className="mt-1 text-zinc-600 dark:text-zinc-300">
+                              <p className="mt-1 break-words text-zinc-600 dark:text-zinc-300">
                                 {deal.aiSummary ||
-                                  "Todavía no hay resumen IA guardado. Usa 'Analizar' para consultarlo con Gest AI."}
+                                  "Todavía no hay resumen IA guardado."}
                               </p>
                             </div>
 
@@ -688,13 +704,14 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                                 <select
                                   aria-label="Mover etapa"
                                   value={deal.stage}
+                                  disabled={isMutating}
                                   onChange={(e) =>
                                     handleMoveStage(
                                       deal.id,
                                       e.target.value as DealStage
                                     )
                                   }
-                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
                                 >
                                   {DEAL_STAGE_COLUMNS.map((opt) => (
                                     <option key={opt.key} value={opt.key}>
@@ -706,10 +723,11 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
                                 <select
                                   aria-label="Asignar agente"
                                   value={deal.assignedTo ?? ""}
+                                  disabled={isMutating}
                                   onChange={(e) =>
                                     handleAssignAgent(deal.id, e.target.value)
                                   }
-                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                                  className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-[11px] text-zinc-800 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
                                 >
                                   <option value="">Sin asignar (broker)</option>
                                   {data.agents.map((a) => (
@@ -752,9 +770,13 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
 
                                   <button
                                     type="button"
-                                    onClick={() => handleDelete(deal)}
+                                    disabled={isMutating}
+                                    onClick={() => {
+                                      setFeedbackError(null);
+                                      setConfirmDeleteDeal(deal);
+                                    }}
                                     aria-label="Eliminar oportunidad"
-                                    className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-red-500/20 text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400"
+                                    className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-red-500/20 text-red-600 transition-colors hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"
                                   >
                                     <Trash2 className="h-3 w-3" />
                                   </button>
@@ -788,6 +810,21 @@ export function PipelineClientView({ data }: PipelineClientViewProps) {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteDeal)}
+        onClose={() => setConfirmDeleteDeal(null)}
+        onConfirm={executeDelete}
+        title="Archivar oportunidad"
+        description={
+          confirmDeleteDeal
+            ? `¿Deseas archivar "${confirmDeleteDeal.title}" del embudo comercial? El registro quedará preservado en auditoría.`
+            : ""
+        }
+        confirmLabel="Archivar oportunidad"
+        isPending={isMutating}
+        error={feedbackError}
+      />
     </div>
   );
 }

@@ -4,7 +4,6 @@ import { useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   Calendar,
   CalendarClock,
   Check,
@@ -16,6 +15,7 @@ import {
 import type { DailyScheduleItemRow } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { formatTimeShort } from "@/shared/lib/format";
+import { InlineAlert, SurfaceCard, useToast } from "@/shared/ui";
 import {
   completeDailyScheduleItemAction,
   createDailyScheduleItemAction,
@@ -26,12 +26,17 @@ import type { DashboardReferenceCatalog } from "../repository";
 interface DailySchedulePanelProps {
   initialItems: DailyScheduleItemRow[];
   todayLabel: string;
+  todayIso: string;
+  organizationId: string;
+  currentUserId: string;
   catalog: DashboardReferenceCatalog;
 }
 
 type ScheduleOptimisticAction =
   | { type: "add"; item: DailyScheduleItemRow }
   | { type: "remove"; itemId: string };
+
+let optimisticScheduleSeq = 0;
 
 function getRelatedEntityLink(
   entityType: string | null
@@ -53,9 +58,14 @@ function getRelatedEntityLink(
 export function DailySchedulePanel({
   initialItems,
   todayLabel,
+  todayIso,
+  organizationId,
+  currentUserId,
   catalog,
 }: DailySchedulePanelProps) {
   const router = useRouter();
+  const toast = useToast();
+
   const [items, applyScheduleUpdate] = useOptimistic(
     sortDailyScheduleItems(initialItems),
     (
@@ -83,9 +93,10 @@ export function DailySchedulePanel({
   function handleAdd(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleanTitle = title.trim();
-    if (!cleanTitle) return;
+    if (cleanTitle.length < 2 || isAdding) return;
 
-    setError(null);
+    const draftTime = scheduledTime;
+    const draftChoice = relatedChoice;
 
     let relatedEntityType:
       | "property"
@@ -95,8 +106,8 @@ export function DailySchedulePanel({
       | undefined;
     let relatedEntityId: string | undefined;
 
-    if (relatedChoice.includes(":")) {
-      const [type, id] = relatedChoice.split(":");
+    if (draftChoice.includes(":")) {
+      const [type, id] = draftChoice.split(":");
       if (
         type === "property" ||
         type === "contact" ||
@@ -108,68 +119,103 @@ export function DailySchedulePanel({
       }
     }
 
+    optimisticScheduleSeq += 1;
+    const optimisticRow: DailyScheduleItemRow = {
+      id: `optimistic-sched-${optimisticScheduleSeq}`,
+      organization_id: organizationId,
+      title: cleanTitle,
+      scheduled_date: todayIso,
+      scheduled_time: draftTime ? `${draftTime}:00` : null,
+      source: "broker",
+      status: "pending",
+      sort_order: 0,
+      assigned_to: currentUserId,
+      related_entity_type: relatedEntityType ?? null,
+      related_entity_id: relatedEntityId ?? null,
+      completed_at: null,
+      created_at: new Date().toISOString(),
+    };
+
+    // 0ms instant form clear + optimistic insertion
+    setError(null);
+    setTitle("");
+    setScheduledTime("");
+    setRelatedChoice("");
+
     startAddTransition(async () => {
+      applyScheduleUpdate({ type: "add", item: optimisticRow });
+
       const result = await createDailyScheduleItemAction({
         title: cleanTitle,
-        scheduledTime: scheduledTime || undefined,
+        scheduledTime: draftTime || undefined,
         relatedEntityType,
         relatedEntityId,
       });
 
       if (!result.ok || !result.data) {
-        setError(result.error ?? "No pudimos agregar la actividad del día.");
+        // Automatic rollback via useOptimistic + restore input
+        const msg = result.error ?? "No pudimos agregar la actividad del día.";
+        setTitle(cleanTitle);
+        setScheduledTime(draftTime);
+        setRelatedChoice(draftChoice);
+        setError(msg);
+        toast.error("No se pudo agregar al cronograma", msg);
         return;
       }
 
-      applyScheduleUpdate({ type: "add", item: result.data });
-      setTitle("");
-      setScheduledTime("");
-      setRelatedChoice("");
+      toast.success("Agregado al cronograma", cleanTitle);
       router.refresh();
     });
   }
 
   function handleCheck(item: DailyScheduleItemRow) {
+    if (completingIds[item.id] || item.id.startsWith("optimistic-")) return;
     setError(null);
     setCompletingIds((prev) => ({ ...prev, [item.id]: true }));
 
-    startCompleteTransition(async () => {
-      applyScheduleUpdate({ type: "remove", itemId: item.id });
+    // Brief tactile check animation (140ms) -> 0ms optimistic removal + server sync
+    window.setTimeout(() => {
+      startCompleteTransition(async () => {
+        applyScheduleUpdate({ type: "remove", itemId: item.id });
 
-      const result = await completeDailyScheduleItemAction(item.id);
-      setCompletingIds((prev) => {
-        const next = { ...prev };
-        delete next[item.id];
-        return next;
+        const result = await completeDailyScheduleItemAction(item.id);
+        setCompletingIds((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+
+        if (!result.ok) {
+          const msg = result.error ?? "No se pudo completar la actividad.";
+          setError(msg);
+          toast.error("No se pudo completar", msg);
+          return;
+        }
+
+        toast.success("Actividad completada", item.title);
+        router.refresh();
       });
-
-      if (!result.ok) {
-        setError(result.error ?? "No se pudo completar la actividad.");
-        return;
-      }
-
-      router.refresh();
-    });
+    }, 140);
   }
 
   return (
-    <section className="flex flex-col rounded-3xl border border-zinc-200/70 bg-white p-6 dark:border-white/[0.06] dark:bg-[#111313]">
+    <SurfaceCard className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/10 dark:text-emerald-400">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
             <CalendarClock className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
+            <h2 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               Cronograma diario
             </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="text-xs text-[var(--text-secondary)]">
               {todayLabel}
             </p>
           </div>
         </div>
 
-        <span className="rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-2.5 py-1 font-mono text-xs font-medium text-zinc-600 tabular-nums dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300">
+        <span className="rounded-full bg-[var(--bg-inset)] px-2.5 py-1 font-mono text-xs font-semibold text-[var(--text-primary)] tabular-nums ring-1 ring-inset ring-[var(--border-subtle)]">
           {items.length}
         </span>
       </div>
@@ -181,9 +227,8 @@ export function DailySchedulePanel({
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            disabled={isAdding}
             placeholder="Añadir al cronograma de hoy..."
-            className="h-10 flex-1 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
+            className="h-10 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/55 focus:outline-none dark:focus:border-emerald-400/50"
           />
 
           <div className="flex items-center gap-2">
@@ -192,15 +237,14 @@ export function DailySchedulePanel({
               aria-label="Hora programada"
               value={scheduledTime}
               onChange={(e) => setScheduledTime(e.target.value)}
-              disabled={isAdding}
-              className="h-10 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-700 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-200"
+              className="h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 font-mono text-xs text-[var(--text-primary)] focus:border-emerald-500/55 focus:outline-none"
             />
 
             <button
               type="submit"
               disabled={isAdding || title.trim().length < 2}
               aria-label="Añadir al cronograma diario"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white transition-all duration-150 hover:bg-emerald-500 active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300"
             >
               {isAdding ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -216,8 +260,7 @@ export function DailySchedulePanel({
             aria-label="Vincular registro opcional"
             value={relatedChoice}
             onChange={(e) => setRelatedChoice(e.target.value)}
-            disabled={isAdding}
-            className="h-8 w-full rounded-xl border border-zinc-200/70 bg-[#F7F9F8] px-2.5 text-[11px] text-zinc-600 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.07] dark:bg-[#090A0A] dark:text-zinc-400"
+            className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 text-[11px] text-[var(--text-secondary)] focus:border-emerald-500/55 focus:outline-none"
           >
             <option value="">Sin vínculo de registro (opcional)</option>
             {catalog.deals.slice(0, 15).map((d) => (
@@ -239,60 +282,76 @@ export function DailySchedulePanel({
         ) : null}
 
         {error ? (
-          <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
-          </div>
+          <InlineAlert
+            variant="error"
+            message={error}
+            onDismiss={() => setError(null)}
+          />
         ) : null}
       </form>
 
       {/* Reactive chronological timeline */}
       <div className="mt-5 flex-1">
         {items.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-[#F7F9F8]/60 px-4 py-10 text-center dark:border-white/[0.08] dark:bg-[#090A0A]/50">
-            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+          <div className="rounded-2xl bg-[var(--bg-inset)] px-4 py-10 text-center ring-1 ring-inset ring-[var(--border-subtle)]">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
               Cronograma despejado por hoy
             </p>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Suma una actividad manual arriba o aprueba una sugerencia desde
-              Gest AI.
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Suma una actividad arriba o aprueba una sugerencia desde Gest AI.
             </p>
           </div>
         ) : (
           <ul className="space-y-2">
             {items.map((item) => {
               const isAi = item.source === "ai";
-              const isBusy = Boolean(completingIds[item.id]);
+              const isOptimistic = item.id.startsWith("optimistic-");
+              const isChecking = Boolean(completingIds[item.id]);
               const entityLink = getRelatedEntityLink(item.related_entity_type);
 
               return (
                 <li
                   key={item.id}
-                  className="group flex items-center gap-3 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8]/70 px-3.5 py-3 transition-all hover:border-zinc-300/90 hover:bg-white dark:border-white/[0.06] dark:bg-[#090A0A]/70 dark:hover:border-white/[0.11] dark:hover:bg-[#151818]"
+                  className={cn(
+                    "group flex items-center gap-3 rounded-2xl bg-[var(--bg-inset)] px-3.5 py-3 ring-1 ring-inset ring-[var(--border-subtle)] transition-all duration-150 hover:bg-[var(--bg-hover)] hover:ring-[var(--border-strong)]",
+                    isChecking && "translate-x-1 scale-[0.985] opacity-35",
+                    isOptimistic && "animate-gest-fade-up opacity-80"
+                  )}
                 >
                   <button
                     type="button"
                     role="checkbox"
-                    aria-checked={false}
-                    disabled={isBusy}
+                    aria-checked={isChecking}
+                    disabled={isChecking || isOptimistic}
                     onClick={() => handleCheck(item)}
                     aria-label={`Completar "${item.title}" y retirar del cronograma`}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-zinc-300 text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:border-white/[0.2] dark:hover:border-emerald-400 dark:hover:bg-emerald-400/15 dark:hover:text-emerald-400"
+                    className={cn(
+                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-all duration-150 active:scale-90",
+                      isChecking
+                        ? "animate-gest-check border-emerald-500 bg-emerald-500 text-[#090A0A] dark:border-emerald-400 dark:bg-emerald-400"
+                        : "border-zinc-400/50 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:border-white/[0.22] dark:hover:border-emerald-400 dark:hover:bg-emerald-400/15 dark:hover:text-emerald-400"
+                    )}
                   >
                     <Check className="h-3.5 w-3.5" />
                   </button>
 
-                  <span className="w-14 shrink-0 font-mono text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
+                  <span className="w-12 shrink-0 font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                     {formatTimeShort(item.scheduled_time)}
                   </span>
 
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                    <p
+                      className={cn(
+                        "truncate text-sm font-medium text-[var(--text-primary)]",
+                        isChecking && "line-through opacity-70"
+                      )}
+                    >
                       {item.title}
                     </p>
                     {entityLink ? (
                       <Link
                         href={entityLink.href}
+                        prefetch
                         className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
                       >
                         <Calendar className="h-2.5 w-2.5" />
@@ -306,7 +365,7 @@ export function DailySchedulePanel({
                       "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
                       isAi
                         ? "border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300"
-                        : "border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-400"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                     )}
                   >
                     {isAi ? (
@@ -328,10 +387,10 @@ export function DailySchedulePanel({
         )}
       </div>
 
-      <p className="mt-4 text-[11px] text-zinc-400 dark:text-zinc-500">
-        Al tildar un ítem se marca completado en Supabase, se audita y se retira
-        automáticamente de la vista de hoy.
+      <p className="mt-4 text-[11px] text-[var(--text-muted)]">
+        Al tildar una actividad se marca completada, se audita y se retira de la
+        pizarra de hoy.
       </p>
-    </section>
+    </SurfaceCard>
   );
 }

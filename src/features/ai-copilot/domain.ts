@@ -141,7 +141,7 @@ export function getRouteContextLabel(pathname: string): string {
   const matched = Object.entries(ROUTE_CONTEXT_LABELS).find(
     ([route]) => route !== "/" && clean.startsWith(`${route}/`)
   );
-  return matched ? matched[1] : "CRM GestAI";
+  return matched ? matched[1] : "CRM Gest";
 }
 
 const WEEKDAY_MAP: Record<string, number> = {

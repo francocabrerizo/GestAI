@@ -2,22 +2,23 @@
 
 import { useOptimistic, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import {
-  AlertCircle,
-  Hash,
-  Loader2,
-  MessageSquare,
-  Send,
-  User,
-} from "lucide-react";
+import { Hash, Loader2, MessageSquare, Send, User } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
-import { formatDateTimeEs } from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { InlineAlert } from "@/shared/ui";
 import { sendTeamMessageAction } from "../actions";
 import type { TeamMemberItem, TeamMessageItem } from "../domain";
+
+let optimisticMsgSeq = 0;
+function nextOptimisticMsgId(): string {
+  optimisticMsgSeq += 1;
+  return `optimistic-team-msg-${optimisticMsgSeq}`;
+}
 
 interface TeamChatPanelProps {
   currentUserId: string;
   currentUserName: string;
+  organizationTimezone: string;
   members: TeamMemberItem[];
   initialMessages: TeamMessageItem[];
   channelScope: "general" | "direct";
@@ -29,6 +30,7 @@ interface TeamChatPanelProps {
 export function TeamChatPanel({
   currentUserId,
   currentUserName,
+  organizationTimezone,
   members,
   initialMessages,
   channelScope,
@@ -74,7 +76,7 @@ export function TeamChatPanel({
   function handleSend(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const clean = body.trim();
-    if (!clean) return;
+    if (!clean || isSending) return;
     if (channelScope === "direct" && !activeRecipient) {
       setError("Agrega al menos otro miembro activo para mensajes directos.");
       return;
@@ -88,7 +90,7 @@ export function TeamChatPanel({
 
     startSendTransition(async () => {
       addOptimisticMessage({
-        id: `optimistic-${crypto.randomUUID()}`,
+        id: nextOptimisticMsgId(),
         channelScope,
         senderUserId: currentUserId,
         senderName: currentUserName,
@@ -127,8 +129,7 @@ export function TeamChatPanel({
                 Chat interno de equipo
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Persistido en{" "}
-                <code className="font-mono text-[10px]">team_messages</code>
+                Mensajería interna de tu inmobiliaria
               </p>
             </div>
           </div>
@@ -217,18 +218,21 @@ export function TeamChatPanel({
                   isMine ? "items-end" : "items-start"
                 )}
               >
-                <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
-                  <span className="font-medium text-zinc-500 dark:text-zinc-400">
+                <div className="flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                  <span className="font-medium text-zinc-600 dark:text-zinc-300">
                     {isMine ? "Tú" : msg.senderName}
                   </span>
                   <span>·</span>
                   <span className="font-mono">
-                    {formatDateTimeEs(msg.createdAt)}
+                    {formatDateTimeInTimezone(
+                      msg.createdAt,
+                      organizationTimezone
+                    )}
                   </span>
                 </div>
                 <div
                   className={cn(
-                    "max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed",
+                    "max-w-[85%] break-words rounded-2xl px-3.5 py-2 text-xs leading-relaxed",
                     isMine
                       ? "bg-emerald-500/15 text-zinc-950 dark:bg-emerald-400/15 dark:text-zinc-100"
                       : "border border-zinc-200/70 bg-[#F7F9F8] text-zinc-800 dark:border-white/[0.06] dark:bg-[#090A0A] dark:text-zinc-200"
@@ -248,9 +252,12 @@ export function TeamChatPanel({
         className="border-t border-zinc-200/70 p-3.5 dark:border-white/[0.06]"
       >
         {error ? (
-          <div className="mb-2 flex items-center gap-1.5 rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-700 dark:text-red-300">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
+          <div className="mb-2">
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
           </div>
         ) : null}
 

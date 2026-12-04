@@ -2,27 +2,76 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ==========================================================================
+   Gest / Gest AI v2 — Sistema de Elevación Tonal (Negro & Verde Esmeralda)
+   ========================================================================== */
+
 :root {
-  --background: #f7f9f8;
-  --surface: #ffffff;
-  --foreground: #0c0e0e;
-  --muted-foreground: #5c6662;
-  --accent: #10b981;
+  /* Light Mode — Espejo mineral AA */
+  --bg-canvas: #f6f8f7;
+  --bg-surface: #ffffff;
+  --bg-inset: #f1f5f3;
+  --bg-hover: #ebf1ee;
+  --bg-elevated: #ffffff;
+  --bg-track: #e2eae6;
+
+  --border-subtle: rgba(12, 15, 14, 0.07);
+  --border-strong: rgba(12, 15, 14, 0.14);
+
+  --text-primary: #0c0f0e;
+  --text-secondary: #4d5753;
+  --text-muted: #64706b;
+
+  --accent-solid: #059669;
+  --accent-bright: #10b981;
+  --accent-soft: rgba(16, 185, 129, 0.11);
+  --accent-glow: 0 8px 20px -10px rgba(5, 150, 105, 0.34);
+
+  /* Aliases compatibles */
+  --background: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --foreground: var(--text-primary);
+  --muted-foreground: var(--text-secondary);
+  --accent: var(--accent-solid);
+
+  --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dark {
-  --background: #090a0a;
-  --surface: #111313;
-  --foreground: #f4f6f5;
-  --muted-foreground: #8c9692;
-  --accent: #34d399;
+  /* Dark Mode — Protagonista mate en 3 niveles tonales */
+  --bg-canvas: #090a0a;
+  --bg-surface: #131615;
+  --bg-inset: #0b0d0c;
+  --bg-hover: #191d1c;
+  --bg-elevated: #1c2120;
+  --bg-track: #1d2321;
+
+  --border-subtle: rgba(255, 255, 255, 0.045);
+  --border-strong: rgba(255, 255, 255, 0.1);
+
+  --text-primary: #f4f6f5;
+  --text-secondary: #9ca6a1;
+  --text-muted: #747f7a;
+
+  --accent-solid: #34d399;
+  --accent-bright: #6ee7b7;
+  --accent-soft: rgba(52, 211, 153, 0.12);
+  --accent-glow: 0 0 24px -6px rgba(52, 211, 153, 0.32);
+
+  /* Aliases compatibles */
+  --background: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --foreground: var(--text-primary);
+  --muted-foreground: var(--text-secondary);
+  --accent: var(--accent-solid);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-surface: var(--surface);
-  --color-foreground: var(--foreground);
-  --color-muted-foreground: var(--muted-foreground);
+  --color-background: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-inset: var(--bg-inset);
+  --color-foreground: var(--text-primary);
+  --color-muted-foreground: var(--text-secondary);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
@@ -36,14 +85,89 @@ html.dark {
 }
 
 body {
-  background-color: var(--background);
-  color: var(--foreground);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom subtle scrollbars matching Linear / Mercury feel */
+/* Foco de teclado accesible unificado en Verde Esmeralda */
+:where(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    [role="button"],
+    [role="checkbox"],
+    [tabindex]
+  ):focus-visible {
+  outline: 2px solid rgba(16, 185, 129, 0.65);
+  outline-offset: 2px;
+}
+
+/* Micro-animaciones discretas (150–220ms) */
+@keyframes gest-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gest-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gest-check-pop {
+  0% {
+    transform: scale(0.85);
+  }
+  55% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-gest-fade-up {
+  animation: gest-fade-up 180ms var(--ease-smooth) both;
+}
+
+.animate-gest-toast {
+  animation: gest-toast-in 190ms var(--ease-smooth) both;
+}
+
+.animate-gest-check {
+  animation: gest-check-pop 180ms var(--ease-smooth) both;
+}
+
+/* Scrollbar delgado y discreto */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(113, 113, 122, 0.25) transparent;
+  scrollbar-color: rgba(116, 127, 122, 0.25) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

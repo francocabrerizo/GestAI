@@ -3,14 +3,11 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   Check,
   Loader2,
   Plus,
-  Shield,
   ShieldCheck,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   PERMISSION_GROUPS,
@@ -18,6 +15,7 @@ import {
   type PermissionKey,
 } from "@/shared/auth/permissions";
 import { cn } from "@/shared/lib/cn";
+import { ConfirmDialog, InlineAlert, Modal } from "@/shared/ui";
 import {
   createRoleAction,
   deleteRoleAction,
@@ -45,15 +43,21 @@ export function RoleManagerModal({
   ]);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
-
-  if (!open) return null;
 
   const activeRole =
     selectedRoleId === "new"
       ? null
       : roles.find((r) => r.id === selectedRoleId) ?? null;
   const isLockedOwner = Boolean(activeRole?.isSystemOwner);
+
+  function handleClose() {
+    setError(null);
+    setSuccess(null);
+    setConfirmDeleteOpen(false);
+    onClose();
+  }
 
   function selectRole(role: RoleWithPermissions | "new") {
     setError(null);
@@ -80,7 +84,7 @@ export function RoleManagerModal({
 
   function handleSave(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isLockedOwner) return;
+    if (isLockedOwner || isPending) return;
 
     setError(null);
     setSuccess(null);
@@ -118,8 +122,8 @@ export function RoleManagerModal({
     });
   }
 
-  function handleDelete() {
-    if (!activeRole || activeRole.isSystemOwner) return;
+  function confirmDelete() {
+    if (!activeRole || activeRole.isSystemOwner || isPending) return;
     setError(null);
     setSuccess(null);
 
@@ -129,54 +133,27 @@ export function RoleManagerModal({
         setError(result.error ?? "No se pudo eliminar el rol.");
         return;
       }
+      const deletedName = activeRole.name;
+      setConfirmDeleteOpen(false);
       selectRole("new");
-      setSuccess(`Rol "${activeRole.name}" eliminado.`);
+      setSuccess(`Rol "${deletedName}" eliminado.`);
       router.refresh();
     });
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        onClick={onClose}
-        aria-hidden="true"
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Gestionar roles y permisos"
-        className="relative z-10 flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]"
+    <>
+      <Modal
+        open={open}
+        onClose={handleClose}
+        title="Roles y permisos dinámicos"
+        subtitle="Configura perfiles a medida para ventas, administración o mantenimiento."
+        maxWidth="3xl"
+        preventClose={isPending || confirmDeleteOpen}
       >
-        <div className="flex items-center justify-between border-b border-zinc-200/70 px-6 py-4 dark:border-white/[0.06]">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
-              <Shield className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                Roles y permisos dinámicos
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Configura perfiles a medida para ventas, administración o mantenimiento.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="grid flex-1 overflow-y-auto md:grid-cols-12">
+        <div className="grid gap-5 md:grid-cols-12">
           {/* Lista de roles */}
-          <aside className="border-b border-zinc-200/70 bg-[#F7F9F8] p-4 md:col-span-4 md:border-b-0 md:border-r dark:border-white/[0.06] dark:bg-[#090A0A]">
+          <aside className="rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-4 md:col-span-4 dark:border-white/[0.06] dark:bg-[#090A0A]">
             <button
               type="button"
               onClick={() => selectRole("new")}
@@ -221,25 +198,27 @@ export function RoleManagerModal({
           </aside>
 
           {/* Editor de rol + matriz de permisos */}
-          <form onSubmit={handleSave} className="space-y-4 p-6 md:col-span-8">
-            {error ? (
-              <div className="flex items-start gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{error}</span>
-              </div>
+          <form onSubmit={handleSave} className="space-y-4 md:col-span-8">
+            {error && !confirmDeleteOpen ? (
+              <InlineAlert
+                variant="error"
+                message={error}
+                onDismiss={() => setError(null)}
+              />
             ) : null}
 
             {success ? (
-              <div className="flex items-start gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{success}</span>
-              </div>
+              <InlineAlert
+                variant="success"
+                message={success}
+                onDismiss={() => setSuccess(null)}
+              />
             ) : null}
 
             {isLockedOwner ? (
               <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300">
                 El rol <strong>Propietario</strong> posee control completo sobre la
-                organización y está protegido a nivel de servidor y PostgreSQL RLS.
+                organización y está protegido a nivel de servidor y base de datos.
               </div>
             ) : null}
 
@@ -324,7 +303,10 @@ export function RoleManagerModal({
                   <button
                     type="button"
                     disabled={isPending || activeRole.memberCount > 0}
-                    onClick={handleDelete}
+                    onClick={() => {
+                      setError(null);
+                      setConfirmDeleteOpen(true);
+                    }}
                     title={
                       activeRole.memberCount > 0
                         ? "Reasigna los miembros de este rol antes de eliminarlo"
@@ -349,13 +331,36 @@ export function RoleManagerModal({
                   ) : (
                     <Check className="h-3.5 w-3.5" />
                   )}
-                  {selectedRoleId === "new" ? "Crear rol" : "Guardar cambios"}
+                  {isPending
+                    ? "Guardando..."
+                    : selectedRoleId === "new"
+                      ? "Crear rol"
+                      : "Guardar cambios"}
                 </button>
               </div>
             ) : null}
           </form>
         </div>
-      </div>
-    </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen && Boolean(activeRole)}
+        title="Eliminar rol personalizado"
+        description={
+          activeRole
+            ? `¿Seguro que deseas eliminar el rol "${activeRole.name}"? Esta acción no se puede deshacer.`
+            : ""
+        }
+        confirmLabel="Eliminar rol"
+        variant="danger"
+        isPending={isPending}
+        error={error}
+        onClose={() => {
+          setError(null);
+          setConfirmDeleteOpen(false);
+        }}
+        onConfirm={confirmDelete}
+      />
+    </>
   );
 }

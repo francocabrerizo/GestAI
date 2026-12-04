@@ -34,7 +34,7 @@ export default function LoginPage({ searchParams }: LoginPageProps) {
       subtitle="Accede al centro operativo de tu inmobiliaria."
       footer={
         <>
-          ¿Todavía no tienes espacio en GestAI?{" "}
+          ¿Todavía no tienes espacio en Gest?{" "}
           <Link
             href="/register"
             className="font-medium text-emerald-600 transition-colors hover:text-emerald-500 dark:text-emerald-400 dark:hover:text-emerald-300"

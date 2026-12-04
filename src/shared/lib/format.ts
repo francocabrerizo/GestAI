@@ -5,10 +5,13 @@ export function formatMoney(
   amount: number,
   currency: CurrencyCode = "USD"
 ): string {
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const hasCents = Math.abs(safeAmount % 1) > 0.001;
   const locale = currency === "ARS" ? "es-AR" : "en-US";
   const formatted = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 0,
-  }).format(amount);
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  }).format(safeAmount);
 
   return currency === "ARS" ? `ARS $${formatted}` : `$${formatted}`;
 }
@@ -17,11 +20,13 @@ export function formatCompactMoney(
   amount: number,
   currency: CurrencyCode = "USD"
 ): string {
-  const formatted = new Intl.NumberFormat("es-AR", {
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const locale = currency === "ARS" ? "es-AR" : "en-US";
+  const formatted = new Intl.NumberFormat(locale, {
     maximumFractionDigits: 0,
-  }).format(amount);
+  }).format(safeAmount);
 
-  return currency === "ARS" ? `$${formatted}` : `$${formatted}`;
+  return currency === "ARS" ? `ARS $${formatted}` : `$${formatted}`;
 }
 
 export function getTodayIsoDate(date: Date = new Date()): string {

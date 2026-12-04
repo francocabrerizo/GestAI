@@ -48,6 +48,7 @@ export async function ChatWorkspace({
   return (
     <ChatClientView
       data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
       initialConversationId={initialConversationId}
       initialContactId={initialContactId}
     />

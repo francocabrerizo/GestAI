@@ -2,16 +2,9 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import {
-  AlertCircle,
-  Check,
-  Copy,
-  KeyRound,
-  Loader2,
-  UserPlus,
-  X,
-} from "lucide-react";
+import { Check, Copy, Loader2, UserPlus } from "lucide-react";
 import type { MemberType } from "@/shared/db/types";
+import { InlineAlert, Modal } from "@/shared/ui";
 import { createTeamMemberAction } from "../actions";
 import { MEMBER_TYPE_LABELS, type RoleWithPermissions } from "../domain";
 
@@ -69,6 +62,7 @@ export function CreateMemberModal({
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isPending) return;
     if (!effectiveRoleId) {
       setError("Crea al menos un rol antes de dar de alta un miembro.");
       return;
@@ -98,7 +92,7 @@ export function CreateMemberModal({
 
   async function copyCredentials() {
     if (!createdCredentials) return;
-    const text = `Acceso a GestAI\nEmail: ${createdCredentials.email}\nContraseña temporal: ${createdCredentials.temporaryPassword}\n(Deberás cambiarla al iniciar sesión por primera vez)`;
+    const text = `Acceso a Gest\nEmail: ${createdCredentials.email}\nContraseña temporal: ${createdCredentials.temporaryPassword}\n(Deberás cambiarla al iniciar sesión por primera vez)`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -109,112 +103,85 @@ export function CreateMemberModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        onClick={resetAndClose}
-        aria-hidden="true"
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-      />
+    <Modal
+      open={open}
+      onClose={resetAndClose}
+      title={
+        createdCredentials
+          ? "Credenciales temporales (uso único)"
+          : "Nuevo miembro del equipo"
+      }
+      subtitle={
+        createdCredentials
+          ? "Entrégalas ahora. Esta clave no vuelve a mostrarse."
+          : "Genera acceso inmediato con cambio obligatorio de contraseña."
+      }
+      maxWidth="lg"
+      preventClose={isPending}
+    >
+      {createdCredentials ? (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+            Por seguridad, esta contraseña temporal se muestra{" "}
+            <strong>una sola vez</strong> y no se guarda en base de datos ni en
+            auditoría. Al ingresar, Gest obligará al usuario a definir su
+            contraseña personal.
+          </div>
 
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Agregar miembro al equipo"
-        className="relative z-10 w-full max-w-lg rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]"
-      >
-        <div className="mb-5 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
-              {createdCredentials ? (
-                <KeyRound className="h-4 w-4" />
+          <div className="space-y-2.5 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] p-4 font-mono text-xs dark:border-white/[0.08] dark:bg-[#090A0A]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-500 dark:text-zinc-400">Email:</span>
+              <span className="select-all break-all font-semibold text-zinc-950 dark:text-zinc-100">
+                {createdCredentials.email}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-500 dark:text-zinc-400">
+                Clave temporal:
+              </span>
+              <span className="select-all rounded-lg bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                {createdCredentials.temporaryPassword}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={copyCredentials}
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  Copiado
+                </>
               ) : (
-                <UserPlus className="h-4 w-4" />
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copiar credenciales
+                </>
               )}
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                {createdCredentials
-                  ? "Credenciales temporales (uso único)"
-                  : "Nuevo miembro del equipo"}
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                {createdCredentials
-                  ? "Entrégalas ahora. Esta clave no vuelve a mostrarse."
-                  : "Genera acceso inmediato sin depender de SMTP."}
-              </p>
-            </div>
-          </div>
+            </button>
 
-          <button
-            type="button"
-            onClick={resetAndClose}
-            aria-label="Cerrar"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            <button
+              type="button"
+              onClick={resetAndClose}
+              className="inline-flex h-10 items-center rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+            >
+              Listo
+            </button>
+          </div>
         </div>
-
-        {createdCredentials ? (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
-              Por seguridad, esta contraseña temporal se muestra{" "}
-              <strong>una sola vez</strong> y no se guarda en base de datos ni
-              en auditoría. Al ingresar, GestAI obligará al usuario a definir su
-              contraseña personal.
-            </div>
-
-            <div className="space-y-2.5 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] p-4 font-mono text-xs dark:border-white/[0.08] dark:bg-[#090A0A]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">Email:</span>
-                <span className="select-all font-semibold text-zinc-950 dark:text-zinc-100">
-                  {createdCredentials.email}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-zinc-500">Clave temporal:</span>
-                <span className="select-all rounded-lg bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-700 dark:text-emerald-300">
-                  {createdCredentials.temporaryPassword}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={copyCredentials}
-                className="inline-flex h-10 items-center gap-2 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.06]"
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    Copiado
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    Copiar credenciales
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={resetAndClose}
-                className="inline-flex h-10 items-center rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-              >
-                Listo
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            {error ? (
-              <div className="flex items-start gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{error}</span>
-              </div>
-            ) : null}
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          {error ? (
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
+          ) : null}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -323,8 +290,9 @@ export function CreateMemberModal({
             <div className="flex items-center justify-end gap-2 pt-3">
               <button
                 type="button"
+                disabled={isPending}
                 onClick={resetAndClose}
-                className="inline-flex h-10 items-center rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+                className="inline-flex h-10 items-center rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
               >
                 Cancelar
               </button>
@@ -348,7 +316,6 @@ export function CreateMemberModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }

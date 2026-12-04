@@ -50,6 +50,7 @@ export async function CalendarOverview({
   return (
     <CalendarClientView
       data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
       initialDealId={initialDealId}
       initialContactId={initialContactId}
       initialPropertyId={initialPropertyId}

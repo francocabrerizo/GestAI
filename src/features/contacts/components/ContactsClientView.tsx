@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
-  AlertCircle,
   ArrowUpRight,
   Camera,
   ChevronDown,
@@ -20,12 +19,19 @@ import {
   Sparkles,
   Trash2,
   UserSquare2,
-  X,
 } from "lucide-react";
 import type { ContactRole, Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { formatDateTimeEs, formatMoney } from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { formatMoney } from "@/shared/lib/format";
+import {
+  ConfirmDialog,
+  EmptyState,
+  InlineAlert,
+  Modal,
+  SafeImage,
+} from "@/shared/ui";
 import {
   getContactHistoryAction,
   softDeleteContactAction,
@@ -50,7 +56,42 @@ interface ContactsClientViewProps {
   canUseAi: boolean;
   defaultCurrency: Currency;
   organizationName: string;
+  organizationTimezone: string;
 }
+
+const HISTORY_PAYMENT_STATUS_LABELS: Record<string, string> = {
+  paid: "Pagado",
+  pending: "Pendiente",
+  overdue: "Vencido",
+  canceled: "Anulado",
+};
+
+const HISTORY_ENTRY_TYPE_LABELS: Record<string, string> = {
+  rent_income: "Cobro alquiler",
+  owner_settlement: "Liquidación propietario",
+  commission_income: "Comisión",
+  maintenance_expense: "Gasto mantenimiento",
+  deposit: "Depósito",
+  other: "Movimiento",
+};
+
+const HISTORY_DEAL_STAGE_LABELS: Record<string, string> = {
+  new_lead: "Nuevo lead",
+  ai_qualified: "Calificado IA",
+  visit_scheduled: "Visita agendada",
+  proposal_sent: "Propuesta enviada",
+  negotiation: "Negociación",
+  closed_won: "Cerrado ganado",
+  closed_lost: "Cerrado perdido",
+};
+
+const HISTORY_CONTRACT_STATUS_LABELS: Record<string, string> = {
+  draft: "Borrador",
+  active: "Vigente",
+  expiring: "Por vencer",
+  expired: "Vencido",
+  terminated: "Rescindido",
+};
 
 const CATEGORY_FILTERS: ContactCategoryFilter[] = [
   "all",
@@ -77,6 +118,7 @@ export function ContactsClientView({
   canUseAi,
   defaultCurrency,
   organizationName,
+  organizationTimezone,
 }: ContactsClientViewProps) {
   const router = useRouter();
   const [categoryFilter, setCategoryFilter] =
@@ -91,12 +133,16 @@ export function ContactsClientView({
   const [editingContact, setEditingContact] = useState<ContactListItem | null>(
     null
   );
+  const [deleteTarget, setDeleteTarget] = useState<ContactListItem | null>(
+    null
+  );
   const [historyContact, setHistoryContact] = useState<ContactListItem | null>(
     null
   );
   const [historyData, setHistoryData] = useState<ContactHistoryData | null>(
     null
   );
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [loadingHistory, startHistoryTransition] = useTransition();
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -125,11 +171,14 @@ export function ContactsClientView({
   function openHistory(contact: ContactListItem) {
     setHistoryContact(contact);
     setHistoryData(null);
+    setHistoryError(null);
     startHistoryTransition(async () => {
       const res = await getContactHistoryAction(contact.id);
-      if (res.ok && res.data) {
-        setHistoryData(res.data);
+      if (!res.ok || !res.data) {
+        setHistoryError(res.error ?? "No se pudo cargar el historial.");
+        return;
       }
+      setHistoryData(res.data);
     });
   }
 
@@ -137,7 +186,7 @@ export function ContactsClientView({
     contactId: string,
     event: React.ChangeEvent<HTMLInputElement>
   ) {
-    if (!canWrite) return;
+    if (!canWrite || uploadingId !== null) return;
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
@@ -159,19 +208,18 @@ export function ContactsClientView({
     }
   }
 
-  function handleSoftDelete(contact: ContactListItem) {
-    if (!canWrite) return;
-    if (!window.confirm(`¿Deseas eliminar el contacto "${contact.fullName}"?`)) {
-      return;
-    }
+  function confirmSoftDelete() {
+    if (!canWrite || !deleteTarget || isMutating) return;
+    const targetId = deleteTarget.id;
     setError(null);
     startMutateTransition(async () => {
-      const res = await softDeleteContactAction(contact.id);
+      const res = await softDeleteContactAction(targetId);
       if (!res.ok) {
         setError(res.error ?? "No se pudo eliminar el contacto.");
         return;
       }
-      if (expandedId === contact.id) setExpandedId(null);
+      setDeleteTarget(null);
+      if (expandedId === targetId) setExpandedId(null);
       router.refresh();
     });
   }
@@ -225,30 +273,50 @@ export function ContactsClientView({
         </div>
       </header>
 
-      {error ? (
-        <div className="flex items-start gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-xs text-red-700 dark:text-red-300">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
+      {error && !deleteTarget ? (
+        <InlineAlert
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       ) : null}
 
-      {/* Mobile horizontal filter chips */}
-      <div className="flex gap-2 overflow-x-auto pb-1 xl:hidden">
-        {CATEGORY_FILTERS.map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => setCategoryFilter(cat)}
-            className={cn(
-              "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
-              categoryFilter === cat
-                ? "bg-emerald-500 font-semibold text-zinc-950"
-                : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
-            )}
-          >
-            {CONTACT_CATEGORY_LABELS[cat]}
-          </button>
-        ))}
+      {/* Mobile horizontal filter chips (Operación + Rol múltiple) */}
+      <div className="space-y-2 xl:hidden">
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {CATEGORY_FILTERS.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategoryFilter(cat)}
+              className={cn(
+                "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
+                categoryFilter === cat
+                  ? "bg-emerald-500 font-semibold text-zinc-950"
+                  : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+              )}
+            >
+              {CONTACT_CATEGORY_LABELS[cat]}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {ROLE_FILTERS.map((rf) => (
+            <button
+              key={rf.id}
+              type="button"
+              onClick={() => setRoleFilter(rf.id)}
+              className={cn(
+                "shrink-0 rounded-full px-3 py-1 text-[11px] font-medium transition-colors",
+                roleFilter === rf.id
+                  ? "bg-emerald-500/15 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:bg-emerald-400/15 dark:text-emerald-300"
+                  : "border border-zinc-200/80 bg-white/80 text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-400"
+              )}
+            >
+              {rf.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* 3-Column Desktop Layout */}
@@ -323,16 +391,11 @@ export function ContactsClientView({
           </div>
 
           {filteredContacts.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white p-10 text-center dark:border-white/[0.08] dark:bg-[#111313]">
-              <UserSquare2 className="mx-auto h-7 w-7 text-emerald-500 dark:text-emerald-400" />
-              <p className="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                No hay contactos en este filtro
-              </p>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Registra un propietario, inquilino o lead para vincularlo a
-                propiedades, embudo y alquileres.
-              </p>
-            </div>
+            <EmptyState
+              icon={<UserSquare2 className="h-5 w-5" />}
+              title="No hay contactos en este filtro"
+              description="Registra un propietario, inquilino o lead para vincularlo a propiedades, embudo y alquileres."
+            />
           ) : (
             <div className="space-y-3">
               {filteredContacts.map((contact) => {
@@ -357,19 +420,16 @@ export function ContactsClientView({
                       className="flex w-full items-center justify-between gap-3 p-4 text-left"
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        {contact.avatarSignedUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={contact.avatarSignedUrl}
-                            alt={contact.fullName}
-                            loading="lazy"
-                            className="h-11 w-11 shrink-0 rounded-2xl object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-xs font-semibold text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300">
-                            {initials || "CT"}
-                          </div>
-                        )}
+                        <SafeImage
+                          src={contact.avatarSignedUrl}
+                          alt={contact.fullName}
+                          className="h-11 w-11 shrink-0 rounded-2xl object-cover"
+                          fallback={
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-xs font-semibold text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300">
+                              {initials || "CT"}
+                            </div>
+                          }
+                        />
 
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -435,13 +495,15 @@ export function ContactsClientView({
                                 </p>
                               ) : null}
                               {!contact.phone && !contact.email ? (
-                                <p className="text-zinc-400">Sin datos</p>
+                                <p className="text-zinc-500 dark:text-zinc-400">
+                                  Sin datos
+                                </p>
                               ) : null}
                             </div>
                           </div>
 
                           <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500">
+                            <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
                               Último pago registrado
                             </span>
                             {contact.lastPaidPayment ? (
@@ -453,12 +515,14 @@ export function ContactsClientView({
                                 · {contact.lastPaidPayment.date.slice(0, 10)}
                               </p>
                             ) : (
-                              <p className="text-zinc-400">Sin pagos aún</p>
+                              <p className="text-zinc-500 dark:text-zinc-400">
+                                Sin pagos aún
+                              </p>
                             )}
                           </div>
 
                           <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500">
+                            <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
                               Próximo pago
                             </span>
                             {contact.nextDuePayment ? (
@@ -470,7 +534,9 @@ export function ContactsClientView({
                                 · Vence {contact.nextDuePayment.date.slice(0, 10)}
                               </p>
                             ) : (
-                              <p className="text-zinc-400">Sin vencimientos</p>
+                              <p className="text-zinc-500 dark:text-zinc-400">
+                                Sin vencimientos
+                              </p>
                             )}
                           </div>
                         </div>
@@ -537,8 +603,11 @@ export function ContactsClientView({
                               <button
                                 type="button"
                                 disabled={isMutating}
-                                onClick={() => handleSoftDelete(contact)}
-                                className="ml-auto inline-flex h-8 items-center gap-1 rounded-full border border-red-500/20 px-3 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                                onClick={() => {
+                                  setError(null);
+                                  setDeleteTarget(contact);
+                                }}
+                                className="ml-auto inline-flex h-8 items-center gap-1 rounded-full border border-red-500/20 px-3 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Eliminar
@@ -584,10 +653,8 @@ export function ContactsClientView({
 
             {recentMessages.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-[#F7F9F8]/60 p-6 text-center text-xs text-zinc-500 dark:border-white/[0.08] dark:bg-[#090A0A]/60 dark:text-zinc-400">
-                Aún no hay conversaciones registradas en{" "}
-                <code className="font-mono text-[10px]">conversations</code>.
-                Cuando recibas o inicies un chat aparecerá aquí con acceso
-                directo.
+                Aún no hay conversaciones registradas. Cuando recibas o inicies
+                un chat aparecerá aquí con acceso directo.
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -604,13 +671,16 @@ export function ContactsClientView({
                         {msg.channel}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-zinc-600 dark:text-zinc-400">
+                    <p className="mt-1 line-clamp-2 break-words text-xs text-zinc-600 dark:text-zinc-400">
                       {msg.preview}
                     </p>
                     <div className="mt-2.5 flex items-center justify-between">
-                      <span className="font-mono text-[10px] text-zinc-400">
+                      <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
                         {msg.lastMessageAt
-                          ? formatDateTimeEs(msg.lastMessageAt)
+                          ? formatDateTimeInTimezone(
+                              msg.lastMessageAt,
+                              organizationTimezone
+                            )
                           : "Sin fecha"}
                       </span>
                       <Link
@@ -645,133 +715,163 @@ export function ContactsClientView({
       ) : null}
 
       {/* Modal de historial real */}
-      {historyContact ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            onClick={() => setHistoryContact(null)}
-            aria-hidden="true"
-            className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-          />
-          <div className="relative z-10 flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <div className="flex items-center justify-between border-b border-zinc-200/70 px-6 py-4 dark:border-white/[0.06]">
-              <div>
-                <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                  Historial 360° · {historyContact.fullName}
-                </h2>
-                <p className="text-xs text-zinc-500">
-                  Pagos, oportunidades, contratos y visitas reales
-                </p>
+      <Modal
+        open={Boolean(historyContact)}
+        onClose={() => {
+          setHistoryContact(null);
+          setHistoryError(null);
+        }}
+        title={
+          historyContact
+            ? `Historial 360° · ${historyContact.fullName}`
+            : "Historial 360°"
+        }
+        subtitle="Pagos, oportunidades, contratos y visitas registradas"
+        maxWidth="xl"
+      >
+        <div className="space-y-4 text-xs">
+          {loadingHistory ? (
+            <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Cargando historial del contacto...
+            </div>
+          ) : historyError ? (
+            <InlineAlert variant="error" message={historyError} />
+          ) : !historyData ? (
+            <p className="text-zinc-500 dark:text-zinc-400">
+              Sin datos disponibles.
+            </p>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Movimientos y pagos ({historyData.payments.length})
+                </h3>
+                {historyData.payments.length === 0 ? (
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Sin pagos registrados.
+                  </p>
+                ) : (
+                  historyData.payments.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
+                    >
+                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
+                        {p.description ??
+                          HISTORY_ENTRY_TYPE_LABELS[p.entryType] ??
+                          p.entryType}
+                      </span>
+                      <span className="shrink-0 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                        {formatMoney(p.amount, p.currency)} (
+                        {HISTORY_PAYMENT_STATUS_LABELS[p.status] ?? p.status})
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setHistoryContact(null)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 dark:border-white/[0.08]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
-              {loadingHistory ? (
-                <div className="flex items-center gap-2 text-zinc-500">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Consultando registros reales en PostgreSQL...
-                </div>
-              ) : !historyData ? (
-                <p className="text-zinc-500">Sin datos disponibles.</p>
-              ) : (
-                <>
-                  <div className="space-y-1.5">
-                    <h3 className="font-semibold uppercase tracking-wider text-zinc-500">
-                      Movimientos y pagos ({historyData.payments.length})
-                    </h3>
-                    {historyData.payments.length === 0 ? (
-                      <p className="text-zinc-400">Sin pagos registrados.</p>
-                    ) : (
-                      historyData.payments.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                        >
-                          <span>{p.description ?? p.entryType}</span>
-                          <span className="font-mono font-semibold">
-                            {formatMoney(p.amount, p.currency)} ({p.status})
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
+              <div className="space-y-1.5">
+                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Oportunidades ({historyData.deals.length})
+                </h3>
+                {historyData.deals.length === 0 ? (
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Sin oportunidades activas.
+                  </p>
+                ) : (
+                  historyData.deals.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
+                    >
+                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
+                        {d.title}
+                      </span>
+                      <span className="shrink-0 font-medium text-emerald-700 dark:text-emerald-400">
+                        {HISTORY_DEAL_STAGE_LABELS[d.stage] ?? d.stage}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
 
-                  <div className="space-y-1.5">
-                    <h3 className="font-semibold uppercase tracking-wider text-zinc-500">
-                      Oportunidades ({historyData.deals.length})
-                    </h3>
-                    {historyData.deals.length === 0 ? (
-                      <p className="text-zinc-400">Sin oportunidades activas.</p>
-                    ) : (
-                      historyData.deals.map((d) => (
-                        <div
-                          key={d.id}
-                          className="flex items-center justify-between rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                        >
-                          <span>{d.title}</span>
-                          <span className="font-mono text-emerald-600 dark:text-emerald-400">
-                            {d.stage}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
+              <div className="space-y-1.5">
+                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Contratos ({historyData.contracts.length})
+                </h3>
+                {historyData.contracts.length === 0 ? (
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Sin contratos asociados.
+                  </p>
+                ) : (
+                  historyData.contracts.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
+                    >
+                      <span className="text-zinc-800 dark:text-zinc-200">
+                        {c.startDate} → {c.endDate} (
+                        {HISTORY_CONTRACT_STATUS_LABELS[c.status] ?? c.status})
+                      </span>
+                      <span className="shrink-0 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                        {formatMoney(c.monthlyRent, c.currency)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
 
-                  <div className="space-y-1.5">
-                    <h3 className="font-semibold uppercase tracking-wider text-zinc-500">
-                      Contratos ({historyData.contracts.length})
-                    </h3>
-                    {historyData.contracts.length === 0 ? (
-                      <p className="text-zinc-400">Sin contratos asociados.</p>
-                    ) : (
-                      historyData.contracts.map((c) => (
-                        <div
-                          key={c.id}
-                          className="flex items-center justify-between rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                        >
-                          <span>
-                            {c.startDate} → {c.endDate} ({c.status})
-                          </span>
-                          <span className="font-mono font-semibold">
-                            {formatMoney(c.monthlyRent, c.currency)}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <h3 className="font-semibold uppercase tracking-wider text-zinc-500">
-                      Visitas y eventos ({historyData.events.length})
-                    </h3>
-                    {historyData.events.length === 0 ? (
-                      <p className="text-zinc-400">Sin eventos agendados.</p>
-                    ) : (
-                      historyData.events.map((e) => (
-                        <div
-                          key={e.id}
-                          className="flex items-center justify-between rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                        >
-                          <span>{e.title}</span>
-                          <span className="font-mono text-zinc-500">
-                            {formatDateTimeEs(e.startAt)}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
+              <div className="space-y-1.5">
+                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Visitas y eventos ({historyData.events.length})
+                </h3>
+                {historyData.events.length === 0 ? (
+                  <p className="text-zinc-500 dark:text-zinc-400">
+                    Sin eventos agendados.
+                  </p>
+                ) : (
+                  historyData.events.map((e) => (
+                    <div
+                      key={e.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
+                    >
+                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
+                        {e.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-zinc-500 dark:text-zinc-400">
+                        {formatDateTimeInTimezone(
+                          e.startAt,
+                          organizationTimezone
+                        )}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
         </div>
-      ) : null}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Eliminar contacto"
+        description={
+          deleteTarget
+            ? `¿Seguro que deseas archivar el contacto "${deleteTarget.fullName}"? El historial asociado permanecerá resguardado.`
+            : ""
+        }
+        confirmLabel="Eliminar contacto"
+        variant="danger"
+        isPending={isMutating}
+        error={error}
+        onClose={() => {
+          setError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={confirmSoftDelete}
+      />
     </div>
   );
 }

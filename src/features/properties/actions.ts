@@ -1,13 +1,22 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  assertPermission,
+  hasAnyPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
-import type { PropertyDetailData, PropertyMediaItem } from "./domain";
+import type {
+  PropertyDetailData,
+  PropertyListItem,
+  PropertyMediaItem,
+} from "./domain";
 import {
   createOrganizationProperty,
   deletePropertyMediaAsset,
   getPropertyPanelDetail,
+  quickUpdateOrganizationProperty,
   setPropertyCoverAsset,
   softDeleteOrganizationProperty,
   updateOrganizationProperty,
@@ -17,8 +26,10 @@ import {
   createPropertySchema,
   propertyIdSchema,
   propertyMediaIdSchema,
+  quickUpdatePropertySchema,
   updatePropertySchema,
   type CreatePropertyInput,
+  type QuickUpdatePropertyInput,
   type UpdatePropertyInput,
 } from "./schema";
 
@@ -92,6 +103,45 @@ export async function updatePropertyAction(
   }
 }
 
+export async function quickUpdatePropertyAction(
+  input: QuickUpdatePropertyInput
+): Promise<
+  PropertyActionResult<{
+    status: PropertyListItem["status"];
+    category: PropertyListItem["category"];
+    assignedAgentId: string | null;
+  }>
+> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.PROPERTIES_WRITE);
+
+  const parsed = quickUpdatePropertySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message ?? "No se pudo aplicar el cambio.",
+    };
+  }
+
+  try {
+    const updated = await quickUpdateOrganizationProperty({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      input: parsed.data,
+    });
+    revalidatePath("/properties");
+    return { ok: true, data: updated };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar la propiedad.",
+    };
+  }
+}
+
 export async function softDeletePropertyAction(
   propertyId: string
 ): Promise<PropertyActionResult> {
@@ -117,7 +167,7 @@ export async function softDeletePropertyAction(
       error:
         error instanceof Error
           ? error.message
-          : "No se pudo eliminar la propiedad.",
+          : "No se pudo archivar la propiedad.",
     };
   }
 }
@@ -126,7 +176,14 @@ export async function getPropertyDetailAction(
   propertyId: string
 ): Promise<PropertyActionResult<PropertyDetailData>> {
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.PROPERTIES_READ);
+  if (
+    !hasAnyPermission(ctx, [
+      PERMISSIONS.PROPERTIES_READ,
+      PERMISSIONS.PROPERTIES_WRITE,
+    ])
+  ) {
+    assertPermission(ctx, PERMISSIONS.PROPERTIES_READ);
+  }
 
   const parsed = propertyIdSchema.safeParse({ propertyId });
   if (!parsed.success) {
@@ -203,6 +260,7 @@ export async function setPropertyCoverAction(input: {
   try {
     await setPropertyCoverAsset({
       organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
       propertyId: parsed.data.propertyId,
       mediaId: parsed.data.mediaId,
     });

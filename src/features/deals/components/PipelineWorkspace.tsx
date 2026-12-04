@@ -35,5 +35,10 @@ export async function PipelineWorkspace() {
     canWrite: hasPermission(auth, PERMISSIONS.DEALS_WRITE),
   });
 
-  return <PipelineClientView data={data} />;
+  return (
+    <PipelineClientView
+      data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
+    />
+  );
 }

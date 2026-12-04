@@ -4,18 +4,17 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   Activity,
-  AlertCircle,
   Check,
   CheckSquare,
   ClipboardList,
   Loader2,
   Settings2,
   Star,
-  X,
 } from "lucide-react";
 import type { MemberType, TaskPriority } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
-import { formatDateTimeEs } from "@/shared/lib/format";
+import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { InlineAlert, Modal } from "@/shared/ui";
 import {
   assignMemberTaskAction,
   updateTeamMemberAction,
@@ -29,12 +28,26 @@ import {
 
 export type MemberModalTab = "manage" | "history" | "assign_task";
 
+const TASK_PRIORITY_LABELS: Record<string, string> = {
+  urgent: "Urgente",
+  high: "Alta",
+  medium: "Media",
+  low: "Baja",
+};
+
+const REVIEW_CHANNEL_LABELS: Record<string, string> = {
+  whatsapp: "WhatsApp",
+  manual: "Manual",
+  web: "Web",
+};
+
 interface MemberDetailModalProps {
   member: TeamMemberItem;
   initialTab: MemberModalTab;
   roles: RoleWithPermissions[];
   actorUserId: string;
   actorIsOwner: boolean;
+  organizationTimezone: string;
   detailData: MemberDetailData | null;
   loadingDetail: boolean;
   detailError: string | null;
@@ -48,6 +61,7 @@ export function MemberDetailModal({
   roles,
   actorUserId,
   actorIsOwner,
+  organizationTimezone,
   detailData,
   loadingDetail,
   detailError,
@@ -79,7 +93,7 @@ export function MemberDetailModal({
 
   function handleSaveManagement(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canEditMember) return;
+    if (!canEditMember || isPending) return;
     setError(null);
     setSuccess(null);
 
@@ -97,7 +111,7 @@ export function MemberDetailModal({
         return;
       }
 
-      setSuccess("Cambios guardados en Supabase.");
+      setSuccess("Cambios guardados correctamente.");
       onRefreshDetail(member.id);
       router.refresh();
     });
@@ -105,6 +119,7 @@ export function MemberDetailModal({
 
   function handleAssignTask(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isPending) return;
     setError(null);
     setSuccess(null);
 
@@ -125,7 +140,7 @@ export function MemberDetailModal({
       setTaskDescription("");
       setTaskPriority("high");
       setSuccess(
-        `Tarea asignada a ${member.fullName}. Ya está persistida y visible en el Dashboard.`
+        `Tarea asignada a ${member.fullName}. Ya está visible en el Dashboard.`
       );
       onRefreshDetail(member.id);
       router.refresh();
@@ -133,41 +148,17 @@ export function MemberDetailModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        onClick={onClose}
-        aria-hidden="true"
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Gestión de ${member.fullName}`}
-        className="relative z-10 flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-200/70 px-6 py-4 dark:border-white/[0.06]">
-          <div>
-            <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              {member.fullName}
-            </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {member.email} · {member.roleName}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
+    <Modal
+      open
+      onClose={onClose}
+      title={member.fullName}
+      subtitle={`${member.email} · ${member.roleName}`}
+      maxWidth="2xl"
+      preventClose={isPending}
+    >
+      <div className="space-y-5">
         {/* Tabs */}
-        <div className="flex gap-2 border-b border-zinc-200/70 bg-[#F7F9F8] px-6 py-2.5 dark:border-white/[0.06] dark:bg-[#090A0A]">
+        <div className="flex flex-wrap gap-2 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-1.5 dark:border-white/[0.06] dark:bg-[#090A0A]">
           {[
             { id: "manage" as const, label: "Gestionar y calificación", icon: Settings2 },
             { id: "history" as const, label: "Historial", icon: Activity },
@@ -186,7 +177,7 @@ export function MemberDetailModal({
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
                   tab === item.id
-                    ? "bg-emerald-500 text-zinc-950 font-semibold"
+                    ? "bg-emerald-500 font-semibold text-zinc-950"
                     : "text-zinc-600 hover:bg-white dark:text-zinc-400 dark:hover:bg-[#111313]"
                 )}
               >
@@ -197,20 +188,21 @@ export function MemberDetailModal({
           })}
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-6">
-          {error ? (
-            <div className="flex items-start gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-          ) : null}
+        {error ? (
+          <InlineAlert
+            variant="error"
+            message={error}
+            onDismiss={() => setError(null)}
+          />
+        ) : null}
 
-          {success ? (
-            <div className="flex items-start gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{success}</span>
-            </div>
-          ) : null}
+        {success ? (
+          <InlineAlert
+            variant="success"
+            message={success}
+            onDismiss={() => setSuccess(null)}
+          />
+        ) : null}
 
           {tab === "manage" ? (
             <>
@@ -335,20 +327,17 @@ export function MemberDetailModal({
                 </div>
 
                 {loadingDetail ? (
-                  <div className="flex items-center gap-2 text-xs text-zinc-500">
+                  <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Consultando reseñas reales en Supabase...
+                    Cargando calificaciones...
                   </div>
                 ) : detailError ? (
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    {detailError}
-                  </p>
+                  <InlineAlert variant="error" message={detailError} />
                 ) : !detailData || detailData.reviews.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-[#F7F9F8]/60 p-4 text-xs text-zinc-500 dark:border-white/[0.08] dark:bg-[#090A0A]/60 dark:text-zinc-400">
-                    Aún no hay calificaciones registradas en{" "}
-                    <code className="font-mono text-[11px]">service_reviews</code>{" "}
-                    para este miembro. Se completarán automáticamente cuando los
-                    clientes respondan encuestas post-visita vía WhatsApp.
+                    Aún no hay calificaciones registradas para este miembro. Se
+                    completarán automáticamente cuando los clientes respondan
+                    encuestas post-visita o desde Mantenimiento.
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -357,17 +346,22 @@ export function MemberDetailModal({
                         key={review.id}
                         className="rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-3 text-xs dark:border-white/[0.06] dark:bg-[#090A0A]"
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                             {review.score} / 10
                           </span>
-                          <span className="font-mono text-[11px] text-zinc-400">
-                            {review.sourceChannel} ·{" "}
-                            {formatDateTimeEs(review.respondedAt)}
+                          <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {REVIEW_CHANNEL_LABELS[review.sourceChannel] ??
+                              review.sourceChannel}{" "}
+                            ·{" "}
+                            {formatDateTimeInTimezone(
+                              review.respondedAt,
+                              organizationTimezone
+                            )}
                           </span>
                         </div>
                         {review.comment ? (
-                          <p className="mt-1 text-zinc-700 dark:text-zinc-300">
+                          <p className="mt-1 break-words text-zinc-700 dark:text-zinc-300">
                             {review.comment}
                           </p>
                         ) : null}
@@ -382,14 +376,12 @@ export function MemberDetailModal({
           {tab === "history" ? (
             <div className="space-y-5">
               {loadingDetail ? (
-                <div className="flex items-center gap-2 text-xs text-zinc-500">
+                <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Cargando historial real desde PostgreSQL...
+                  Cargando historial del miembro...
                 </div>
               ) : detailError ? (
-                <p className="text-xs text-red-600 dark:text-red-400">
-                  {detailError}
-                </p>
+                <InlineAlert variant="error" message={detailError} />
               ) : (
                 <>
                   <div className="space-y-2.5">
@@ -416,8 +408,14 @@ export function MemberDetailModal({
                               <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
                                 {task.title}
                               </p>
-                              <p className="font-mono text-[11px] text-zinc-400">
-                                {task.priority} · {formatDateTimeEs(task.createdAt)}
+                              <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {TASK_PRIORITY_LABELS[task.priority] ??
+                                  task.priority}{" "}
+                                ·{" "}
+                                {formatDateTimeInTimezone(
+                                  task.createdAt,
+                                  organizationTimezone
+                                )}
                               </p>
                             </div>
                             <span
@@ -460,8 +458,11 @@ export function MemberDetailModal({
                             <span className="truncate font-mono text-zinc-800 dark:text-zinc-200">
                               {log.action}
                             </span>
-                            <span className="shrink-0 font-mono text-[11px] text-zinc-400">
-                              {formatDateTimeEs(log.createdAt)}
+                            <span className="shrink-0 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {formatDateTimeInTimezone(
+                                log.createdAt,
+                                organizationTimezone
+                              )}
                             </span>
                           </div>
                         ))}
@@ -534,13 +535,12 @@ export function MemberDetailModal({
                   ) : (
                     <ClipboardList className="h-3.5 w-3.5" />
                   )}
-                  Asignar tarea real
+                  {isPending ? "Asignando..." : "Asignar tarea"}
                 </button>
               </div>
             </form>
           ) : null}
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

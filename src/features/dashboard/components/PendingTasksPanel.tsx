@@ -4,7 +4,6 @@ import { useMemo, useOptimistic, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   Building2,
   Check,
   CheckSquare,
@@ -20,6 +19,7 @@ import {
   type TaskRow,
 } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
+import { InlineAlert, SurfaceCard, useToast } from "@/shared/ui";
 import { completeTaskAction, createTaskAction } from "../actions";
 import { sortTasksByPriority, TASK_PRIORITY_META } from "../domain";
 import type { DashboardReferenceCatalog } from "../repository";
@@ -27,17 +27,25 @@ import type { DashboardReferenceCatalog } from "../repository";
 interface PendingTasksPanelProps {
   initialTasks: TaskRow[];
   catalog: DashboardReferenceCatalog;
+  organizationId: string;
+  currentUserId: string;
 }
 
 type TaskOptimisticAction =
   | { type: "add"; task: TaskRow }
   | { type: "remove"; taskId: string };
 
+let optimisticTaskSeq = 0;
+
 export function PendingTasksPanel({
   initialTasks,
   catalog,
+  organizationId,
+  currentUserId,
 }: PendingTasksPanelProps) {
   const router = useRouter();
+  const toast = useToast();
+
   const [tasks, applyTasksUpdate] = useOptimistic(
     sortTasksByPriority(initialTasks),
     (current: TaskRow[], action: TaskOptimisticAction): TaskRow[] => {
@@ -76,80 +84,122 @@ export function PendingTasksPanel({
   function handleCreate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleanTitle = title.trim();
-    if (!cleanTitle) return;
+    if (cleanTitle.length < 2 || isCreating) return;
 
+    const cleanDesc = description.trim();
+    const draftPriority = priority;
+    const draftAssigned = assignedTo;
+    const draftProperty = propertyId;
+    const draftContact = contactId;
+    const draftDeal = dealId;
+
+    optimisticTaskSeq += 1;
+    const optimisticRow: TaskRow = {
+      id: `optimistic-task-${optimisticTaskSeq}`,
+      organization_id: organizationId,
+      title: cleanTitle,
+      description: cleanDesc || null,
+      priority: draftPriority,
+      status: "pending",
+      assigned_to: draftAssigned || currentUserId,
+      created_by: currentUserId,
+      property_id: draftProperty || null,
+      contact_id: draftContact || null,
+      deal_id: draftDeal || null,
+      contract_id: null,
+      due_at: null,
+      completed_at: null,
+      created_at: new Date().toISOString(),
+    };
+
+    // 0ms instant form reset + optimistic insertion
     setError(null);
+    setTitle("");
+    setDescription("");
+    setPriority("medium");
+    setAssignedTo("");
+    setPropertyId("");
+    setContactId("");
+    setDealId("");
+    setShowExtras(false);
 
     startCreateTransition(async () => {
+      applyTasksUpdate({ type: "add", task: optimisticRow });
+
       const result = await createTaskAction({
         title: cleanTitle,
-        description: description.trim() || undefined,
-        priority,
-        assignedTo: assignedTo || undefined,
-        propertyId: propertyId || undefined,
-        contactId: contactId || undefined,
-        dealId: dealId || undefined,
+        description: cleanDesc || undefined,
+        priority: draftPriority,
+        assignedTo: draftAssigned || undefined,
+        propertyId: draftProperty || undefined,
+        contactId: draftContact || undefined,
+        dealId: draftDeal || undefined,
       });
 
       if (!result.ok || !result.data) {
-        setError(result.error ?? "No pudimos guardar la tarea.");
+        // Automatic rollback via useOptimistic + restore typed draft
+        const msg = result.error ?? "No pudimos guardar la tarea.";
+        setTitle(cleanTitle);
+        setDescription(cleanDesc);
+        setPriority(draftPriority);
+        setError(msg);
+        toast.error("No se pudo crear la tarea", msg);
         return;
       }
 
-      applyTasksUpdate({ type: "add", task: result.data });
-      setTitle("");
-      setDescription("");
-      setPriority("medium");
-      setAssignedTo("");
-      setPropertyId("");
-      setContactId("");
-      setDealId("");
-      setShowExtras(false);
+      toast.success("Tarea agregada", cleanTitle);
       router.refresh();
     });
   }
 
   function handleComplete(task: TaskRow) {
+    if (completingIds[task.id] || task.id.startsWith("optimistic-")) return;
     setError(null);
     setCompletingIds((prev) => ({ ...prev, [task.id]: true }));
 
-    startCompleteTransition(async () => {
-      applyTasksUpdate({ type: "remove", taskId: task.id });
+    // Brief tactile check animation (140ms) -> 0ms optimistic removal + server sync
+    window.setTimeout(() => {
+      startCompleteTransition(async () => {
+        applyTasksUpdate({ type: "remove", taskId: task.id });
 
-      const result = await completeTaskAction(task.id);
-      setCompletingIds((prev) => {
-        const next = { ...prev };
-        delete next[task.id];
-        return next;
+        const result = await completeTaskAction(task.id);
+        setCompletingIds((prev) => {
+          const next = { ...prev };
+          delete next[task.id];
+          return next;
+        });
+
+        if (!result.ok) {
+          const msg = result.error ?? "No pudimos completar la tarea.";
+          setError(msg);
+          toast.error("No se pudo completar la tarea", msg);
+          return;
+        }
+
+        toast.success("Tarea completada", task.title);
+        router.refresh();
       });
-
-      if (!result.ok) {
-        setError(result.error ?? "No pudimos completar la tarea.");
-        return;
-      }
-
-      router.refresh();
-    });
+    }, 140);
   }
 
   return (
-    <section className="flex flex-col rounded-3xl border border-zinc-200/70 bg-white p-6 dark:border-white/[0.06] dark:bg-[#111313]">
+    <SurfaceCard className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/10 dark:text-emerald-400">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
             <CheckSquare className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-base font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
+            <h2 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               Tareas pendientes
             </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="text-xs text-[var(--text-secondary)]">
               Ordenadas por prioridad operativa
             </p>
           </div>
         </div>
 
-        <span className="rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-2.5 py-1 font-mono text-xs font-medium text-zinc-600 tabular-nums dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300">
+        <span className="rounded-full bg-[var(--bg-inset)] px-2.5 py-1 font-mono text-xs font-semibold text-[var(--text-primary)] tabular-nums ring-1 ring-inset ring-[var(--border-subtle)]">
           {tasks.length}
         </span>
       </div>
@@ -161,9 +211,8 @@ export function PendingTasksPanel({
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            disabled={isCreating}
             placeholder="Nueva tarea pendiente..."
-            className="h-10 flex-1 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-emerald-400/50"
+            className="h-10 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/55 focus:outline-none dark:focus:border-emerald-400/50"
           />
 
           <div className="flex items-center gap-2">
@@ -171,8 +220,7 @@ export function PendingTasksPanel({
               aria-label="Prioridad de tarea"
               value={priority}
               onChange={(e) => setPriority(e.target.value as TaskPriority)}
-              disabled={isCreating}
-              className="h-10 rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-200"
+              className="h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-xs font-medium text-[var(--text-primary)] focus:border-emerald-500/55 focus:outline-none"
             >
               <option value="urgent">Urgente</option>
               <option value="high">Alto</option>
@@ -183,7 +231,7 @@ export function PendingTasksPanel({
             <button
               type="submit"
               disabled={isCreating || title.trim().length < 2}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-emerald-500 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300"
             >
               {isCreating ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -199,7 +247,7 @@ export function PendingTasksPanel({
           <button
             type="button"
             onClick={() => setShowExtras((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 transition-colors hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
           >
             <Link2 className="h-3 w-3" />
             {showExtras
@@ -209,21 +257,20 @@ export function PendingTasksPanel({
         </div>
 
         {showExtras ? (
-          <div className="space-y-2 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8]/70 p-3 dark:border-white/[0.06] dark:bg-[#090A0A]/60">
+          <div className="animate-gest-fade-up space-y-2 rounded-2xl bg-[var(--bg-inset)] p-3 ring-1 ring-inset ring-[var(--border-subtle)]">
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              disabled={isCreating}
               placeholder="Nota o contexto breve..."
-              className="h-9 w-full rounded-xl border border-zinc-200/80 bg-white px-3 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/55 focus:outline-none"
             />
             <div className="grid gap-2 sm:grid-cols-2">
               <select
                 aria-label="Vincular propiedad"
                 value={propertyId}
                 onChange={(e) => setPropertyId(e.target.value)}
-                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
               >
                 <option value="">Propiedad (opcional)</option>
                 {catalog.properties.map((p) => (
@@ -237,7 +284,7 @@ export function PendingTasksPanel({
                 aria-label="Vincular contacto"
                 value={contactId}
                 onChange={(e) => setContactId(e.target.value)}
-                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
               >
                 <option value="">Contacto (opcional)</option>
                 {catalog.contacts.map((c) => (
@@ -251,7 +298,7 @@ export function PendingTasksPanel({
                 aria-label="Vincular oportunidad"
                 value={dealId}
                 onChange={(e) => setDealId(e.target.value)}
-                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
               >
                 <option value="">Oportunidad (opcional)</option>
                 {catalog.deals.map((d) => (
@@ -265,7 +312,7 @@ export function PendingTasksPanel({
                 aria-label="Responsable de tarea"
                 value={assignedTo}
                 onChange={(e) => setAssignedTo(e.target.value)}
-                className="h-9 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs text-zinc-700 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
               >
                 <option value="">Asignarme a mí</option>
                 {catalog.members.map((m) => (
@@ -279,21 +326,22 @@ export function PendingTasksPanel({
         ) : null}
 
         {error ? (
-          <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
-          </div>
+          <InlineAlert
+            variant="error"
+            message={error}
+            onDismiss={() => setError(null)}
+          />
         ) : null}
       </form>
 
       {/* Tasks list */}
       <div className="mt-5 flex-1">
         {tasks.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-[#F7F9F8]/60 px-4 py-10 text-center dark:border-white/[0.08] dark:bg-[#090A0A]/50">
-            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+          <div className="rounded-2xl bg-[var(--bg-inset)] px-4 py-10 text-center ring-1 ring-inset ring-[var(--border-subtle)]">
+            <p className="text-sm font-medium text-[var(--text-primary)]">
               No hay tareas pendientes
             </p>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
               Crea tu primera tarea operativa arriba para priorizar el día.
             </p>
           </div>
@@ -302,7 +350,8 @@ export function PendingTasksPanel({
             {tasks.map((task) => {
               const meta =
                 TASK_PRIORITY_META[normalizeTaskPriority(task.priority)];
-              const isBusy = Boolean(completingIds[task.id]);
+              const isOptimistic = task.id.startsWith("optimistic-");
+              const isChecking = Boolean(completingIds[task.id]);
               const propLabel = task.property_id
                 ? labelMaps.properties.get(task.property_id)
                 : null;
@@ -319,26 +368,40 @@ export function PendingTasksPanel({
               return (
                 <li
                   key={task.id}
-                  className="group flex items-start gap-3 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8]/70 px-3.5 py-3 transition-colors hover:border-zinc-300/90 hover:bg-white dark:border-white/[0.06] dark:bg-[#090A0A]/70 dark:hover:border-white/[0.11] dark:hover:bg-[#151818]"
+                  className={cn(
+                    "group flex items-start gap-3 rounded-2xl bg-[var(--bg-inset)] px-3.5 py-3 ring-1 ring-inset ring-[var(--border-subtle)] transition-all duration-150 hover:bg-[var(--bg-hover)] hover:ring-[var(--border-strong)]",
+                    isChecking && "scale-[0.985] opacity-40",
+                    isOptimistic && "animate-gest-fade-up opacity-80"
+                  )}
                 >
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isChecking || isOptimistic}
                     onClick={() => handleComplete(task)}
                     aria-label={`Marcar "${task.title}" como completada`}
-                    className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-300 text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:border-white/[0.2] dark:hover:border-emerald-400 dark:hover:bg-emerald-400/15 dark:hover:text-emerald-400"
+                    className={cn(
+                      "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all duration-150 active:scale-90",
+                      isChecking
+                        ? "animate-gest-check border-emerald-500 bg-emerald-500 text-[#090A0A] dark:border-emerald-400 dark:bg-emerald-400"
+                        : "border-zinc-400/50 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:border-white/[0.22] dark:hover:border-emerald-400 dark:hover:bg-emerald-400/15 dark:hover:text-emerald-400"
+                    )}
                   >
                     <Check className="h-3 w-3" />
                   </button>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      <p
+                        className={cn(
+                          "break-words text-sm font-medium text-[var(--text-primary)] transition-colors",
+                          isChecking && "line-through opacity-70"
+                        )}
+                      >
                         {task.title}
                       </p>
                       <span
                         className={cn(
-                          "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
+                          "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
                           meta.badgeClass
                         )}
                       >
@@ -348,12 +411,12 @@ export function PendingTasksPanel({
                             meta.dotClass
                           )}
                         />
-                        {meta.label}
+                        {isOptimistic ? "Guardando..." : meta.label}
                       </span>
                     </div>
 
                     {task.description ? (
-                      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      <p className="mt-1 break-words text-xs text-[var(--text-secondary)]">
                         {task.description}
                       </p>
                     ) : null}
@@ -363,7 +426,8 @@ export function PendingTasksPanel({
                         {propLabel ? (
                           <Link
                             href="/properties"
-                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                            prefetch
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
                           >
                             <Building2 className="h-2.5 w-2.5 text-emerald-500" />
                             <span className="max-w-[140px] truncate">
@@ -374,9 +438,10 @@ export function PendingTasksPanel({
                         {contactLabel ? (
                           <Link
                             href="/contacts"
-                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                            prefetch
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
                           >
-                            <User className="h-2.5 w-2.5 text-zinc-400" />
+                            <User className="h-2.5 w-2.5 text-[var(--text-muted)]" />
                             <span className="max-w-[120px] truncate">
                               {contactLabel}
                             </span>
@@ -385,7 +450,8 @@ export function PendingTasksPanel({
                         {dealLabel ? (
                           <Link
                             href="/pipeline"
-                            className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+                            prefetch
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
                           >
                             <Kanban className="h-2.5 w-2.5 text-emerald-500" />
                             <span className="max-w-[140px] truncate">
@@ -394,7 +460,7 @@ export function PendingTasksPanel({
                           </Link>
                         ) : null}
                         {memberLabel ? (
-                          <span className="text-[10px] text-zinc-400">
+                          <span className="text-[10px] text-[var(--text-muted)]">
                             · {memberLabel}
                           </span>
                         ) : null}
@@ -407,6 +473,6 @@ export function PendingTasksPanel({
           </ul>
         )}
       </div>
-    </section>
+    </SurfaceCard>
   );
 }

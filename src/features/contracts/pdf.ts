@@ -222,7 +222,7 @@ export async function buildSettlementPdfBytes(
   // Footer
   page.drawText(
     safePdfText(
-      `Documento interno generado por GestAI el ${input.generatedAtIso.slice(0, 10)}. No sustituye comprobante fiscal.`
+      `Documento interno generado por Gest el ${input.generatedAtIso.slice(0, 10)}. No sustituye comprobante fiscal.`
     ),
     {
       x: 48,

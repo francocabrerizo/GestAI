@@ -58,6 +58,7 @@ export async function ContactsWorkspace() {
       canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
       defaultCurrency={auth.organization.defaultCurrency}
       organizationName={auth.organization.name}
+      organizationTimezone={auth.organization.timezone}
     />
   );
 }

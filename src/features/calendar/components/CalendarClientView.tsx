@@ -3,7 +3,6 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   Bell,
   Building2,
   Calendar as CalendarIcon,
@@ -28,6 +27,7 @@ import {
   extractTimeInTimezone,
   formatDateTimeInTimezone,
 } from "@/shared/lib/dates";
+import { InlineAlert } from "@/shared/ui";
 import { updateCalendarEventStatusAction } from "../actions";
 import {
   buildMonthGrid,
@@ -41,6 +41,7 @@ import { CalendarEventModal } from "./CalendarEventModal";
 
 interface CalendarClientViewProps {
   data: CalendarWorkspaceData;
+  canUseAi: boolean;
   initialDealId?: string;
   initialContactId?: string;
   initialPropertyId?: string;
@@ -50,6 +51,7 @@ const WEEKDAYS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 
 export function CalendarClientView({
   data,
+  canUseAi,
   initialDealId,
   initialContactId,
   initialPropertyId,
@@ -64,7 +66,8 @@ export function CalendarClientView({
     "all"
   );
   const [modalOpen, setModalOpen] = useState(
-    Boolean(initialDealId || initialContactId || initialPropertyId)
+    data.canWrite &&
+      Boolean(initialDealId || initialContactId || initialPropertyId)
   );
   const [editingEvent, setEditingEvent] =
     useState<CalendarEventViewItem | null>(null);
@@ -141,6 +144,7 @@ export function CalendarClientView({
     eventId: string,
     status: CalendarEventStatus
   ) {
+    if (isMutating) return;
     setError(null);
     startTransition(async () => {
       const res = await updateCalendarEventStatusAction({ eventId, status });
@@ -167,18 +171,20 @@ export function CalendarClientView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              openGestAiCopilot(
-                `Revisa mi disponibilidad para el ${selectedIsoDate} y propón una nueva visita con aviso 24h.`
-              )
-            }
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Proponer con Gest AI
-          </button>
+          {canUseAi ? (
+            <button
+              type="button"
+              onClick={() =>
+                openGestAiCopilot(
+                  `Revisa mi disponibilidad para el ${selectedIsoDate} y propón una nueva visita con aviso 24h.`
+                )
+              }
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Proponer con Gest AI
+            </button>
+          ) : null}
 
           {data.canWrite ? (
             <button
@@ -269,22 +275,23 @@ export function CalendarClientView({
       </div>
 
       {error ? (
-        <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
+        <InlineAlert
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       ) : null}
 
       {/* Main Layout: Month Grid (left 8 cols) + Selected Day Agenda (right 4 cols) */}
       <div className="grid gap-5 lg:grid-cols-12">
-        <section className="rounded-3xl border border-zinc-200/70 bg-white p-4 lg:col-span-8 dark:border-white/[0.06] dark:bg-[#111313]">
-          <div className="grid grid-cols-7 gap-1 pb-2 text-center text-[11px] font-semibold uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+        <section className="rounded-3xl border border-zinc-200/70 bg-white p-3 sm:p-4 lg:col-span-8 dark:border-white/[0.06] dark:bg-[#111313]">
+          <div className="grid grid-cols-7 gap-1 pb-2 text-center text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
             {WEEKDAYS_ES.map((day) => (
               <div key={day}>{day}</div>
             ))}
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5">
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {monthCells.map((cell) => {
               const cellEvents = eventsByDate.get(cell.isoDate) ?? [];
               const isSelected = cell.isoDate === selectedIsoDate;
@@ -295,7 +302,7 @@ export function CalendarClientView({
                   type="button"
                   onClick={() => setSelectedIsoDate(cell.isoDate)}
                   className={cn(
-                    "flex min-h-[84px] flex-col items-stretch rounded-2xl border p-2 text-left transition-all sm:min-h-[96px]",
+                    "flex min-h-[60px] flex-col items-stretch rounded-2xl border p-1.5 text-left transition-all sm:min-h-[96px] sm:p-2",
                     isSelected
                       ? "border-emerald-500 bg-emerald-500/[0.08] ring-1 ring-emerald-500/30 dark:border-emerald-400 dark:bg-emerald-400/[0.09]"
                       : cell.inCurrentMonth
@@ -321,7 +328,24 @@ export function CalendarClientView({
                     ) : null}
                   </div>
 
-                  <div className="mt-1.5 space-y-1 overflow-hidden">
+                  {/* Mobile compact dots (<sm) to avoid cramped truncation */}
+                  {cellEvents.length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap gap-1 sm:hidden">
+                      {cellEvents.slice(0, 4).map((ev) => (
+                        <span
+                          key={ev.id}
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            ev.status === "canceled"
+                              ? "bg-zinc-400"
+                              : CALENDAR_EVENT_TYPE_META[ev.eventType].dotClass
+                          )}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="mt-1.5 hidden space-y-1 overflow-hidden sm:block">
                     {cellEvents.slice(0, 2).map((ev) => {
                       const meta = CALENDAR_EVENT_TYPE_META[ev.eventType];
                       return (
@@ -438,7 +462,7 @@ export function CalendarClientView({
                       ) : null}
                     </div>
 
-                    <h4 className="mt-2 text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+                    <h4 className="mt-2 break-words text-sm font-semibold text-zinc-950 dark:text-zinc-100">
                       {ev.title}
                     </h4>
 
@@ -458,7 +482,7 @@ export function CalendarClientView({
                     </div>
 
                     {ev.description ? (
-                      <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
+                      <p className="mt-2 break-words text-xs text-zinc-600 dark:text-zinc-400">
                         {ev.description}
                       </p>
                     ) : null}

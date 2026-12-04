@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, Loader2, UserSquare2, X } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import type { ContactRole, Currency } from "@/shared/db/types";
+import { InlineAlert, Modal } from "@/shared/ui";
 import { createContactAction, updateContactAction } from "../actions";
 import { CONTACT_ROLE_LABELS, type ContactListItem } from "../domain";
 
@@ -94,6 +95,7 @@ export function ContactFormModal({
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isPending) return;
     setError(null);
 
     const tags = tagsRaw
@@ -140,54 +142,22 @@ export function ContactFormModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        onClick={onClose}
-        aria-hidden="true"
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={editingContact ? "Editar contacto" : "Nuevo contacto"}
-        className="relative z-10 flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]"
-      >
-        <div className="flex items-center justify-between border-b border-zinc-200/70 px-6 py-4 dark:border-white/[0.06]">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
-              <UserSquare2 className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                {editingContact ? "Editar contacto" : "Nuevo contacto 360°"}
-              </h2>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Una misma persona puede combinar múltiples roles sin duplicarse.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:bg-white/[0.06]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form
-          onSubmit={handleSubmit}
-          className="flex-1 space-y-4 overflow-y-auto p-6"
-        >
-          {error ? (
-            <div className="flex items-start gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{error}</span>
-            </div>
-          ) : null}
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editingContact ? "Editar contacto" : "Nuevo contacto 360°"}
+      subtitle="Una misma persona puede combinar múltiples roles sin duplicarse."
+      maxWidth="2xl"
+      preventClose={isPending}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error ? (
+          <InlineAlert
+            variant="error"
+            message={error}
+            onDismiss={() => setError(null)}
+          />
+        ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
@@ -231,8 +201,9 @@ export function ContactFormModal({
                   <button
                     key={role}
                     type="button"
+                    disabled={isPending}
                     onClick={() => toggleRole(role)}
-                    className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
                       active
                         ? "bg-emerald-500 font-semibold text-zinc-950"
                         : "border border-zinc-200/80 bg-[#F7F9F8] text-zinc-600 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300"
@@ -457,8 +428,9 @@ export function ContactFormModal({
           <div className="flex items-center justify-end gap-2 border-t border-zinc-200/70 pt-4 dark:border-white/[0.06]">
             <button
               type="button"
+              disabled={isPending}
               onClick={onClose}
-              className="inline-flex h-10 items-center rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              className="inline-flex h-10 items-center rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
             >
               Cancelar
             </button>
@@ -472,11 +444,14 @@ export function ContactFormModal({
               ) : (
                 <Check className="h-3.5 w-3.5" />
               )}
-              {editingContact ? "Guardar cambios" : "Crear contacto"}
+              {isPending
+                ? "Guardando..."
+                : editingContact
+                  ? "Guardar cambios"
+                  : "Crear contacto"}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }

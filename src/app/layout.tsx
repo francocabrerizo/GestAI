@@ -14,14 +14,14 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "GestAI — CRM Inmobiliario Operativo",
+  title: "Gest — CRM Inmobiliario Operativo",
   description:
     "Plataforma inteligente de gestión inmobiliaria multi-tenant con operación diaria reactiva, Inbox multicanal y copiloto Gest AI.",
-  applicationName: "GestAI",
+  applicationName: "Gest",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "GestAI",
+    title: "Gest",
     statusBarStyle: "black-translucent",
   },
   icons: {

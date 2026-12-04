@@ -1,5 +1,27 @@
 import { z } from "zod";
 
+export const propertyTypeEnum = z.enum([
+  "apartment",
+  "house",
+  "ph",
+  "commercial",
+  "office",
+  "land",
+  "other",
+]);
+
+export const propertyOperationEnum = z.enum(["sale", "rent"]);
+
+export const propertyStatusEnum = z.enum([
+  "available",
+  "reserved",
+  "rented",
+  "sold",
+  "purchased",
+  "maintenance",
+  "inactive",
+]);
+
 const propertyBaseSchema = z.object({
   title: z
     .string()
@@ -8,25 +30,9 @@ const propertyBaseSchema = z.object({
     .max(160, "El título es demasiado largo."),
   code: z.string().trim().max(40).optional().or(z.literal("")),
   description: z.string().trim().max(2000).optional().or(z.literal("")),
-  propertyType: z.enum([
-    "apartment",
-    "house",
-    "ph",
-    "commercial",
-    "office",
-    "land",
-    "other",
-  ]),
-  operationType: z.enum(["sale", "rent"]),
-  status: z.enum([
-    "available",
-    "reserved",
-    "rented",
-    "sold",
-    "purchased",
-    "maintenance",
-    "inactive",
-  ]),
+  propertyType: propertyTypeEnum,
+  operationType: propertyOperationEnum,
+  status: propertyStatusEnum,
   ownerContactId: z.string().uuid().nullable().optional().or(z.literal("")),
   assignedAgentId: z.string().uuid().nullable().optional().or(z.literal("")),
   addressLine: z.string().trim().max(200).optional().or(z.literal("")),
@@ -84,6 +90,22 @@ export const updatePropertySchema = propertyBaseSchema
   })
   .superRefine(validateOperationStatusCoherence);
 
+export const quickUpdatePropertySchema = z
+  .object({
+    propertyId: z.string().uuid("Identificador de propiedad inválido."),
+    status: propertyStatusEnum.optional(),
+    assignedAgentId: z
+      .string()
+      .uuid("Identificador de agente inválido.")
+      .nullable()
+      .optional(),
+  })
+  .refine(
+    (value) =>
+      value.status !== undefined || value.assignedAgentId !== undefined,
+    { message: "Indica al menos un cambio para guardar." }
+  );
+
 export const propertyIdSchema = z.object({
   propertyId: z.string().uuid("Identificador de propiedad inválido."),
 });
@@ -95,3 +117,4 @@ export const propertyMediaIdSchema = z.object({
 
 export type CreatePropertyInput = z.infer<typeof createPropertySchema>;
 export type UpdatePropertyInput = z.infer<typeof updatePropertySchema>;
+export type QuickUpdatePropertyInput = z.infer<typeof quickUpdatePropertySchema>;

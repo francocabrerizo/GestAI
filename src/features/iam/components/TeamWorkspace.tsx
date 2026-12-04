@@ -48,6 +48,7 @@ export async function TeamWorkspace() {
   return (
     <TeamClientView
       organizationName={auth.organization.name}
+      organizationTimezone={auth.organization.timezone}
       currentUserId={auth.user.id}
       currentUserName={auth.user.fullName}
       actorIsOwner={auth.role.isSystemOwner}

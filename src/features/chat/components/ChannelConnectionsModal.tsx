@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CheckCircle2, Loader2, Plug, Plus, X } from "lucide-react";
+import { CheckCircle2, Loader2, Plus } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
+import { InlineAlert, Modal } from "@/shared/ui";
 import {
   createChannelConnectionAction,
   updateChannelConnectionStatusAction,
@@ -37,6 +38,7 @@ export function ChannelConnectionsModal({
 
   function handleCreate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (isPending) return;
     setError(null);
     startTransition(async () => {
       const res = await createChannelConnectionAction({
@@ -59,6 +61,7 @@ export function ChannelConnectionsModal({
     connectionId: string,
     status: "active" | "paused" | "disconnected"
   ) {
+    if (isPending) return;
     setError(null);
     startTransition(async () => {
       const res = await updateChannelConnectionStatusAction({
@@ -74,34 +77,19 @@ export function ChannelConnectionsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-lg font-semibold text-zinc-950 dark:text-zinc-50">
-              <Plug className="h-4 w-4 text-emerald-500" />
-              Conexiones de canales (Multi-tenant)
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Mapea qué cuentas o números externos de Zernio o webhook genérico
-              pertenecen a esta organización.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar modal"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 hover:text-zinc-900 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Webhook endpoints & env status */}
-        <div className="mt-4 grid gap-2 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-3.5 text-xs dark:border-white/[0.06] dark:bg-[#090A0A]">
+    <Modal
+      open
+      onClose={onClose}
+      title="Conexiones de canales"
+      subtitle="Mapea qué cuentas o líneas externas de Zernio o webhook genérico pertenecen a esta organización."
+      maxWidth="2xl"
+      preventClose={isPending}
+    >
+      {/* Webhook endpoints & env status */}
+      <div className="grid gap-2 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-3.5 text-xs dark:border-white/[0.06] dark:bg-[#090A0A]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-zinc-700 dark:text-zinc-300">
-              Estado de variables del servidor:
+              Estado de conexión Zernio:
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               <span
@@ -113,7 +101,7 @@ export function ChannelConnectionsModal({
                 )}
               >
                 <CheckCircle2 className="h-3 w-3" />
-                ZERNIO_API_KEY: {zernioConfigured ? "Activa" : "Pendiente"}
+                Envío saliente: {zernioConfigured ? "Activo" : "Pendiente"}
               </span>
               <span
                 className={cn(
@@ -123,8 +111,8 @@ export function ChannelConnectionsModal({
                     : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                 )}
               >
-                ZERNIO_WEBHOOK_SECRET:{" "}
-                {zernioWebhookConfigured ? "Activo" : "Pendiente"}
+                Recepción webhook:{" "}
+                {zernioWebhookConfigured ? "Activa" : "Pendiente"}
               </span>
             </div>
           </div>
@@ -213,10 +201,11 @@ export function ChannelConnectionsModal({
           </div>
 
           {error ? (
-            <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
           ) : null}
 
           <div className="flex justify-end">
@@ -292,7 +281,6 @@ export function ChannelConnectionsModal({
             </ul>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

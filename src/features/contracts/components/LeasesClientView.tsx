@@ -3,7 +3,6 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   AlertTriangle,
   Building2,
   CalendarClock,
@@ -18,13 +17,13 @@ import {
   Star,
   User,
   Wallet,
-  X,
 } from "lucide-react";
 import type { Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { addMonthsToIsoDate } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { EmptyState, InlineAlert, Modal } from "@/shared/ui";
 import {
   applyContractAdjustmentAction,
   createContractAction,
@@ -42,11 +41,19 @@ import {
   type LeasesWorkspaceData,
 } from "../domain";
 
+const SURVEY_STATUS_LABELS: Record<string, string> = {
+  scheduled: "Programada",
+  sent: "Enviada",
+  responded: "Respondida",
+  expired: "Vencida",
+};
+
 interface LeasesClientViewProps {
   data: LeasesWorkspaceData;
+  canUseAi: boolean;
 }
 
-export function LeasesClientView({ data }: LeasesClientViewProps) {
+export function LeasesClientView({ data, canUseAi }: LeasesClientViewProps) {
   const router = useRouter();
   const todayIso = data.todayIso;
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -196,6 +203,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
   }, [settlementRent, settlementCommPct, settlementDeductions]);
 
   function openSettlementForContract(contract: ContractViewItem) {
+    setError(null);
     setSettlementPeriod(data.currentMonthIso);
     setSettlementRent(String(contract.monthlyRent));
     setSettlementCommPct(String(contract.ownerCommissionPct));
@@ -211,6 +219,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
   function handleCreateContract(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (isPending) return;
     setError(null);
     startTransition(async () => {
       const res = await createContractAction({
@@ -243,7 +252,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
   function handleApplyAdjustment(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeContract) return;
+    if (isPending || !activeContract) return;
     setError(null);
     setNotice(null);
 
@@ -269,6 +278,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
   }
 
   function handleRecordRentPaid(contract: ContractViewItem) {
+    if (isPending) return;
     setError(null);
     setNotice(null);
     startTransition(async () => {
@@ -291,7 +301,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
   function handleGenerateSettlement(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeContract) return;
+    if (isPending || !activeContract) return;
     setError(null);
     setNotice(null);
     setLastPdfUrl(null);
@@ -317,8 +327,8 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
       setNotice(
         res.notice ??
           (res.data.whatsappSent
-            ? "Liquidación PDF generada en Storage privado y enviada por WhatsApp al propietario."
-            : "Liquidación PDF generada y guardada en Storage privado.")
+            ? "Liquidación PDF generada en archivo privado y enviada por WhatsApp al propietario."
+            : "Liquidación PDF generada y guardada en archivo privado.")
       );
       router.refresh();
     });
@@ -326,7 +336,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
   function handleRecordSurvey(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeContract) return;
+    if (isPending || !activeContract) return;
     setError(null);
     startTransition(async () => {
       const res = await recordTenantSurveyAction({
@@ -361,24 +371,29 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              openGestAiCopilot(
-                `Analiza mi cartera de alquileres (${kpis.activeCount} contratos vigentes, cobranza ${kpis.collectionPct}%) y ayúdame a gestionar próximos ajustes o vencimientos.`
-              )
-            }
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Gestionar con Gest AI
-          </button>
+          {canUseAi ? (
+            <button
+              type="button"
+              onClick={() =>
+                openGestAiCopilot(
+                  `Analiza mi cartera de alquileres (${kpis.activeCount} contratos vigentes, cobranza ${kpis.collectionPct}%) y ayúdame a gestionar próximos ajustes o vencimientos.`
+                )
+              }
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Gestionar con Gest AI
+            </button>
+          ) : null}
 
           {data.canWriteLeases ? (
             <button
               type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+              onClick={() => {
+                setError(null);
+                setCreateOpen(true);
+              }}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
             >
               <Plus className="h-4 w-4" />
               Nuevo contrato
@@ -448,11 +463,12 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
         />
       </div>
 
-      {error ? (
-        <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
+      {error && !createOpen && !adjustOpen && !settlementOpen && !surveyOpen ? (
+        <InlineAlert
+          variant="error"
+          message={error}
+          onDismiss={() => setError(null)}
+        />
       ) : null}
 
       {notice ? (
@@ -486,15 +502,17 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
         {/* Column 1: Active Contract Detail (5 cols) */}
         <section className="rounded-3xl border border-zinc-200/70 bg-white p-5 lg:col-span-5 dark:border-white/[0.06] dark:bg-[#111313]">
           {!activeContract ? (
-            <div className="flex h-full min-h-[340px] flex-col items-center justify-center text-center text-xs text-zinc-500">
-              <Building2 className="mb-2 h-7 w-7 text-emerald-500" />
-              Crea o selecciona un contrato para gestionar ajustes ICL/IPC,
-              cobros y liquidaciones PDF al propietario.
+            <div className="flex h-full min-h-[340px] items-center justify-center">
+              <EmptyState
+                icon={<Building2 className="h-5 w-5" />}
+                title="Sin contrato seleccionado"
+                description="Crea o selecciona un contrato para gestionar ajustes ICL/IPC, cobros y liquidaciones PDF al propietario."
+              />
             </div>
           ) : (
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <span
                     className={cn(
                       "rounded-full border px-2.5 py-0.5 text-[10px] font-semibold",
@@ -503,24 +521,24 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                   >
                     {CONTRACT_STATUS_META[activeContract.status].label}
                   </span>
-                  <h2 className="mt-2 text-lg font-semibold text-zinc-950 dark:text-zinc-100">
+                  <h2 className="mt-2 break-words text-lg font-semibold text-zinc-950 dark:text-zinc-100">
                     {activeContract.propertyTitle}
                   </h2>
                   {activeContract.propertyAddress ? (
-                    <p className="text-xs text-zinc-500">
+                    <p className="break-words text-xs text-zinc-500 dark:text-zinc-400">
                       {activeContract.propertyAddress}
                     </p>
                   ) : null}
                 </div>
 
-                <div className="text-right">
-                  <p className="font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+                <div className="shrink-0 text-right">
+                  <p className="font-mono text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                     {formatMoney(
                       activeContract.monthlyRent,
                       activeContract.currency
                     )}
                   </p>
-                  <p className="text-[11px] text-zinc-500">
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     Comisión {activeContract.ownerCommissionPct}% · Día{" "}
                     {activeContract.paymentDueDay}
                   </p>
@@ -529,25 +547,25 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
 
               {/* Parties */}
               <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-3 text-xs dark:border-white/[0.06] dark:bg-[#090A0A]">
-                <div>
-                  <span className="text-[10px] uppercase text-zinc-400">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                     Inquilino
                   </span>
-                  <p className="mt-0.5 font-semibold text-zinc-900 dark:text-zinc-100">
+                  <p className="mt-0.5 truncate font-semibold text-zinc-900 dark:text-zinc-100">
                     {activeContract.tenantName}
                   </p>
-                  <p className="font-mono text-[11px] text-zinc-500">
+                  <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                     {activeContract.tenantPhone || "Sin teléfono"}
                   </p>
                 </div>
-                <div>
-                  <span className="text-[10px] uppercase text-zinc-400">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
                     Propietario
                   </span>
-                  <p className="mt-0.5 font-semibold text-zinc-900 dark:text-zinc-100">
+                  <p className="mt-0.5 truncate font-semibold text-zinc-900 dark:text-zinc-100">
                     {activeContract.ownerName || "No asignado"}
                   </p>
-                  <p className="font-mono text-[11px] text-zinc-500">
+                  <p className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                     {activeContract.ownerPhone || "Sin teléfono"}
                   </p>
                 </div>
@@ -567,10 +585,11 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                     <button
                       type="button"
                       onClick={() => {
+                        setError(null);
                         setNextAdjustDate("");
                         setAdjustOpen(true);
                       }}
-                      className="rounded-full bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/30 dark:text-amber-200"
+                      className="rounded-full bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition-colors hover:bg-amber-500/30 dark:text-amber-200"
                     >
                       Aplicar % manual
                     </button>
@@ -596,10 +615,16 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                     type="button"
                     disabled={isPending}
                     onClick={() => handleRecordRentPaid(activeContract)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Registrar cobro {data.currentMonthIso}
+                    {isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {isPending
+                      ? "Registrando..."
+                      : `Registrar cobro ${data.currentMonthIso}`}
                   </button>
                 ) : activeContract.paidCurrentMonth ? (
                   <span className="inline-flex h-9 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-3.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -611,8 +636,9 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                 {data.canWriteLeases && data.canWriteBilling ? (
                   <button
                     type="button"
+                    disabled={isPending}
                     onClick={() => openSettlementForContract(activeContract)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-white px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/10 dark:bg-[#090A0A] dark:text-emerald-300"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-white px-3.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:bg-[#090A0A] dark:text-emerald-300"
                   >
                     <Wallet className="h-3.5 w-3.5" />
                     Liquidar al propietario (PDF)
@@ -622,8 +648,12 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                 {data.canWriteLeases ? (
                   <button
                     type="button"
-                    onClick={() => setSurveyOpen(true)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3.5 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:text-zinc-200"
+                    disabled={isPending}
+                    onClick={() => {
+                      setError(null);
+                      setSurveyOpen(true);
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3.5 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-200"
                   >
                     <Star className="h-3.5 w-3.5 text-emerald-500" />
                     Encuesta trimestral
@@ -637,7 +667,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                   Liquidaciones generadas ({activeContract.settlements.length})
                 </h3>
                 {activeContract.settlements.length === 0 ? (
-                  <p className="mt-1.5 text-xs text-zinc-400">
+                  <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
                     Aún no generaste liquidaciones mensuales para este contrato.
                   </p>
                 ) : (
@@ -689,7 +719,9 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                           {sv.periodLabel}
                         </span>
                         <span className="font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                          {sv.score !== null ? `${sv.score}/10` : sv.status}
+                          {sv.score !== null
+                            ? `${sv.score}/10`
+                            : (SURVEY_STATUS_LABELS[sv.status] ?? sv.status)}
                         </span>
                       </li>
                     ))}
@@ -754,7 +786,7 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                           : `Vence día ${contract.paymentDueDay}`}
                       </span>
 
-                      <span className="font-mono text-zinc-400">
+                      <span className="font-mono text-zinc-500 dark:text-zinc-400">
                         Fin: {contract.endDate}
                       </span>
                     </div>
@@ -802,14 +834,14 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
                         ? `Vencido (${Math.abs(alert.daysLeft)}d)`
                         : `En ${alert.daysLeft} días`}
                     </span>
-                    <span className="text-[10px] uppercase text-zinc-400">
+                    <span className="text-[10px] font-medium uppercase text-zinc-500 dark:text-zinc-400">
                       {alert.kind === "adjustment" ? "Ajuste" : "Fin"}
                     </span>
                   </div>
-                  <p className="mt-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <p className="mt-1.5 break-words text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                     {alert.title}
                   </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                  <p className="mt-0.5 break-words text-[11px] text-zinc-500 dark:text-zinc-400">
                     {alert.subtitle}
                   </p>
                 </button>
@@ -820,561 +852,617 @@ export function LeasesClientView({ data }: LeasesClientViewProps) {
       </div>
 
       {/* Modal: Nuevo contrato */}
-      {createOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                Nuevo contrato de alquiler
-              </h2>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 dark:border-white/[0.08]"
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          setError(null);
+          setCreateOpen(false);
+        }}
+        title="Nuevo contrato de alquiler"
+        maxWidth="2xl"
+        preventClose={isPending}
+      >
+        <form onSubmit={handleCreateContract} className="space-y-3.5">
+          {error ? (
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
+          ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Propiedad *
+              </label>
+              <select
+                required
+                value={propertyId}
+                onChange={(e) => {
+                  setPropertyId(e.target.value);
+                  const prop = data.properties.find(
+                    (p) => p.id === e.target.value
+                  );
+                  if (prop?.ownerContactId) {
+                    setOwnerContactId(prop.ownerContactId);
+                  }
+                }}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
               >
-                <X className="h-4 w-4" />
-              </button>
+                <option value="">Selecciona una propiedad...</option>
+                {data.properties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={handleCreateContract} className="mt-4 space-y-3.5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Propiedad *
-                  </label>
-                  <select
-                    required
-                    value={propertyId}
-                    onChange={(e) => {
-                      setPropertyId(e.target.value);
-                      const prop = data.properties.find(
-                        (p) => p.id === e.target.value
-                      );
-                      if (prop?.ownerContactId) {
-                        setOwnerContactId(prop.ownerContactId);
-                      }
-                    }}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="">Selecciona una propiedad...</option>
-                    {data.properties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Inquilino *
-                  </label>
-                  <select
-                    required
-                    value={tenantContactId}
-                    onChange={(e) => setTenantContactId(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="">Selecciona inquilino...</option>
-                    {data.contacts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Propietario
-                  </label>
-                  <select
-                    value={ownerContactId}
-                    onChange={(e) => setOwnerContactId(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="">Opcional</option>
-                    {data.contacts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Inicio *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Vencimiento *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-4">
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Alquiler mensual *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min="0"
-                    step="0.01"
-                    value={monthlyRent}
-                    onChange={(e) => setMonthlyRent(e.target.value)}
-                    placeholder="Ej. 650000"
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Moneda
-                  </label>
-                  <select
-                    value={currency}
-                    onChange={(e) => setCurrency(e.target.value as Currency)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="ARS">ARS</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Comisión %
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.5"
-                    value={commissionPct}
-                    onChange={(e) => setCommissionPct(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Índice de ajuste
-                  </label>
-                  <select
-                    value={adjustmentIndex}
-                    onChange={(e) =>
-                      setAdjustmentIndex(e.target.value as AdjustmentIndex)
-                    }
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="ICL">ICL (manual)</option>
-                    <option value="IPC">IPC (manual)</option>
-                    <option value="FIXED">Fijo escalonado</option>
-                    <option value="NONE">Sin ajuste</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Frecuencia (meses)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="24"
-                    disabled={adjustmentIndex === "NONE"}
-                    value={adjustmentFreq}
-                    onChange={(e) => setAdjustmentFreq(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Día vencimiento pago
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="28"
-                    value={dueDay}
-                    onChange={(e) => setDueDay(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    isPending || !propertyId || !tenantContactId || !monthlyRent
-                  }
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {isPending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : null}
-                  Crear contrato
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Inquilino *
+              </label>
+              <select
+                required
+                value={tenantContactId}
+                onChange={(e) => setTenantContactId(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              >
+                <option value="">Selecciona inquilino...</option>
+                {data.contacts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </div>
-      ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Propietario
+              </label>
+              <select
+                value={ownerContactId}
+                onChange={(e) => setOwnerContactId(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              >
+                <option value="">Opcional</option>
+                {data.contacts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Inicio *
+              </label>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Vencimiento *
+              </label>
+              <input
+                type="date"
+                required
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Alquiler mensual *
+              </label>
+              <input
+                type="number"
+                required
+                min="0"
+                step="0.01"
+                value={monthlyRent}
+                onChange={(e) => setMonthlyRent(e.target.value)}
+                placeholder="Ej. 650000"
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Moneda
+              </label>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as Currency)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              >
+                <option value="ARS">ARS</option>
+                <option value="USD">USD</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Comisión %
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.5"
+                value={commissionPct}
+                onChange={(e) => setCommissionPct(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Índice de ajuste
+              </label>
+              <select
+                value={adjustmentIndex}
+                onChange={(e) =>
+                  setAdjustmentIndex(e.target.value as AdjustmentIndex)
+                }
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              >
+                <option value="ICL">ICL (manual)</option>
+                <option value="IPC">IPC (manual)</option>
+                <option value="FIXED">Fijo escalonado</option>
+                <option value="NONE">Sin ajuste</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Frecuencia (meses)
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="24"
+                disabled={adjustmentIndex === "NONE"}
+                value={adjustmentFreq}
+                onChange={(e) => setAdjustmentFreq(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Día vencimiento pago
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="28"
+                value={dueDay}
+                onChange={(e) => setDueDay(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => {
+                setError(null);
+                setCreateOpen(false);
+              }}
+              className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={
+                isPending || !propertyId || !tenantContactId || !monthlyRent
+              }
+              className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              {isPending ? "Creando..." : "Crear contrato"}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Modal: Aplicar ajuste manual ICL/IPC */}
-      {adjustOpen && activeContract ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              Aplicar ajuste manual ({activeContract.adjustmentIndex})
-            </h2>
-            <p className="mt-1 text-xs text-zinc-500">
-              Ingresa el porcentaje oficial publicado para recalcular el canon
-              mensual de <strong>{activeContract.propertyTitle}</strong>.
-            </p>
-            <form onSubmit={handleApplyAdjustment} className="mt-4 space-y-4">
+      <Modal
+        open={Boolean(adjustOpen && activeContract)}
+        onClose={() => {
+          setError(null);
+          setAdjustOpen(false);
+        }}
+        title={
+          activeContract
+            ? `Aplicar ajuste manual (${activeContract.adjustmentIndex})`
+            : "Aplicar ajuste manual"
+        }
+        subtitle={
+          activeContract
+            ? `Ingresa el porcentaje oficial publicado para recalcular el canon mensual de ${activeContract.propertyTitle}.`
+            : undefined
+        }
+        maxWidth="md"
+        preventClose={isPending}
+      >
+        {activeContract ? (
+          <form onSubmit={handleApplyAdjustment} className="space-y-4">
+            {error ? (
+              <InlineAlert
+                variant="error"
+                message={error}
+                onDismiss={() => setError(null)}
+              />
+            ) : null}
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Porcentaje de ajuste (%) *
+              </label>
+              <input
+                type="number"
+                required
+                step="0.01"
+                value={adjustPct}
+                onChange={(e) => setAdjustPct(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+              <p className="mt-1.5 font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                Nuevo canon estimado:{" "}
+                {formatMoney(
+                  calculateAdjustedRent(
+                    activeContract.monthlyRent,
+                    Number(adjustPct) || 0
+                  ),
+                  activeContract.currency
+                )}
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Próxima fecha de ajuste (opcional, se calcula automática si
+                queda vacía)
+              </label>
+              <input
+                type="date"
+                value={nextAdjustDate}
+                onChange={(e) => setNextAdjustDate(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setError(null);
+                  setAdjustOpen(false);
+                }}
+                className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isPending}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
+                {isPending ? "Aplicando..." : "Aplicar ajuste"}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      {/* Modal: Liquidación Mensual al Propietario (PDF + WhatsApp) */}
+      <Modal
+        open={Boolean(settlementOpen && activeContract)}
+        onClose={() => {
+          setError(null);
+          setSettlementOpen(false);
+        }}
+        title="Liquidación mensual al propietario"
+        maxWidth="lg"
+        preventClose={isPending}
+      >
+        {activeContract ? (
+          <form onSubmit={handleGenerateSettlement} className="space-y-3.5">
+            {error ? (
+              <InlineAlert
+                variant="error"
+                message={error}
+                onDismiss={() => setError(null)}
+              />
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Porcentaje de ajuste (%) *
+                  Período *
+                </label>
+                <input
+                  type="month"
+                  required
+                  value={settlementPeriod}
+                  onChange={(e) => setSettlementPeriod(e.target.value)}
+                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Alquiler ({activeContract.currency}) *
                 </label>
                 <input
                   type="number"
                   required
+                  min="0"
                   step="0.01"
-                  value={adjustPct}
-                  onChange={(e) => setAdjustPct(e.target.value)}
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                />
-                <p className="mt-1.5 font-mono text-xs text-emerald-600 dark:text-emerald-400">
-                  Nuevo canon estimado:{" "}
-                  {formatMoney(
-                    calculateAdjustedRent(
-                      activeContract.monthlyRent,
-                      Number(adjustPct) || 0
-                    ),
-                    activeContract.currency
-                  )}
-                </p>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Próxima fecha de ajuste (opcional, se calcula automática si
-                  queda vacía)
-                </label>
-                <input
-                  type="date"
-                  value={nextAdjustDate}
-                  onChange={(e) => setNextAdjustDate(e.target.value)}
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                  value={settlementRent}
+                  onChange={(e) => setSettlementRent(e.target.value)}
+                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
                 />
               </div>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAdjustOpen(false)}
-                  className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-                >
-                  Aplicar ajuste
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Modal: Liquidación Mensual al Propietario (PDF + WhatsApp) */}
-      {settlementOpen && activeContract ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-                Liquidación mensual al propietario
-              </h2>
-              <button
-                type="button"
-                onClick={() => setSettlementOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 dark:border-white/[0.08]"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
 
-            <form
-              onSubmit={handleGenerateSettlement}
-              className="mt-4 space-y-3.5"
-            >
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Período *
-                  </label>
-                  <input
-                    type="month"
-                    required
-                    value={settlementPeriod}
-                    onChange={(e) => setSettlementPeriod(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Alquiler ({activeContract.currency}) *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min="0"
-                    step="0.01"
-                    value={settlementRent}
-                    onChange={(e) => setSettlementRent(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Comisión (%)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.5"
-                    value={settlementCommPct}
-                    onChange={(e) => setSettlementCommPct(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Gastos / Mantenimiento ({activeContract.currency})
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={settlementDeductions}
-                    onChange={(e) => setSettlementDeductions(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
-
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Detalle de gastos (opcional)
+                  Comisión (%)
                 </label>
                 <input
-                  type="text"
-                  value={settlementNote}
-                  onChange={(e) => setSettlementNote(e.target.value)}
-                  placeholder="Ej. Reparación calefón a cargo propietario"
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                  value={settlementCommPct}
+                  onChange={(e) => setSettlementCommPct(e.target.value)}
+                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
                 />
               </div>
-
-              {/* Live math preview */}
-              <div className="space-y-1.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4 font-mono text-xs">
-                <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
-                  <span>Alquiler cobrado</span>
-                  <span>
-                    {formatMoney(
-                      settlementPreview.grossRent,
-                      activeContract.currency
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
-                  <span>(-) Comisión ({settlementCommPct}%)</span>
-                  <span>
-                    -
-                    {formatMoney(
-                      settlementPreview.commissionAmount,
-                      activeContract.currency
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
-                  <span>(-) Gastos / Mantenimiento</span>
-                  <span>
-                    -
-                    {formatMoney(
-                      settlementPreview.deductionsAmount,
-                      activeContract.currency
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between border-t border-emerald-500/25 pt-2 text-sm font-bold text-emerald-700 dark:text-emerald-300">
-                  <span>= NETO PROPIETARIO</span>
-                  <span>
-                    {formatMoney(
-                      settlementPreview.netOwnerAmount,
-                      activeContract.currency
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Gastos / Mantenimiento ({activeContract.currency})
+                </label>
                 <input
-                  type="checkbox"
-                  checked={settlementSendWa}
-                  onChange={(e) => setSettlementSendWa(e.target.checked)}
-                  className="h-4 w-4 rounded accent-emerald-500"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={settlementDeductions}
+                  onChange={(e) => setSettlementDeductions(e.target.value)}
+                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 font-mono text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
                 />
-                <MessageSquare className="h-3.5 w-3.5 text-emerald-500" />
-                <span>
-                  Enviar resumen amigable + PDF por WhatsApp (Zernio)
-                  {!data.zernioConfigured ? " — ZERNIO_API_KEY pendiente" : ""}
-                </span>
-              </label>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setSettlementOpen(false)}
-                  className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {isPending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5" />
-                  )}
-                  Generar PDF y liquidar
-                </button>
               </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Detalle de gastos (opcional)
+              </label>
+              <input
+                type="text"
+                value={settlementNote}
+                onChange={(e) => setSettlementNote(e.target.value)}
+                placeholder="Ej. Reparación calefón a cargo propietario"
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+
+            {/* Live math preview */}
+            <div className="space-y-1.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4 font-mono text-xs">
+              <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                <span>Alquiler cobrado</span>
+                <span>
+                  {formatMoney(
+                    settlementPreview.grossRent,
+                    activeContract.currency
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
+                <span>(-) Comisión ({settlementCommPct}%)</span>
+                <span>
+                  -
+                  {formatMoney(
+                    settlementPreview.commissionAmount,
+                    activeContract.currency
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between text-zinc-600 dark:text-zinc-400">
+                <span>(-) Gastos / Mantenimiento</span>
+                <span>
+                  -
+                  {formatMoney(
+                    settlementPreview.deductionsAmount,
+                    activeContract.currency
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-emerald-500/25 pt-2 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                <span>= NETO PROPIETARIO</span>
+                <span>
+                  {formatMoney(
+                    settlementPreview.netOwnerAmount,
+                    activeContract.currency
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                checked={settlementSendWa}
+                onChange={(e) => setSettlementSendWa(e.target.checked)}
+                className="h-4 w-4 rounded accent-emerald-500"
+              />
+              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <span>
+                Enviar resumen amigable + PDF por WhatsApp
+                {!data.zernioConfigured
+                  ? " (canal WhatsApp pendiente de conexión)"
+                  : ""}
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setError(null);
+                  setSettlementOpen(false);
+                }}
+                className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isPending}
+                className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5" />
+                )}
+                {isPending ? "Generando..." : "Generar PDF y liquidar"}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
 
       {/* Modal: Encuesta trimestral al inquilino */}
-      {surveyOpen && activeContract ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-            <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100">
-              Encuesta trimestral al inquilino
-            </h2>
-            <p className="mt-1 text-xs text-zinc-500">
-              Registra la respuesta de <strong>{activeContract.tenantName}</strong>{" "}
-              (escala 1 al 10).
-            </p>
-            <form onSubmit={handleRecordSurvey} className="mt-4 space-y-3.5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Período / Etiqueta
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={surveyPeriodLabel}
-                  onChange={(e) => setSurveyPeriodLabel(e.target.value)}
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                />
+      <Modal
+        open={Boolean(surveyOpen && activeContract)}
+        onClose={() => {
+          setError(null);
+          setSurveyOpen(false);
+        }}
+        title="Encuesta trimestral al inquilino"
+        subtitle={
+          activeContract
+            ? `Registra la respuesta de ${activeContract.tenantName} (escala 1 al 10).`
+            : undefined
+        }
+        maxWidth="md"
+        preventClose={isPending}
+      >
+        {activeContract ? (
+          <form onSubmit={handleRecordSurvey} className="space-y-3.5">
+            {error ? (
+              <InlineAlert
+                variant="error"
+                message={error}
+                onDismiss={() => setError(null)}
+              />
+            ) : null}
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Período / Etiqueta
+              </label>
+              <input
+                type="text"
+                required
+                value={surveyPeriodLabel}
+                onChange={(e) => setSurveyPeriodLabel(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Puntaje:{" "}
+                <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                  {surveyScore}/10
+                </strong>
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setSurveyScore(n)}
+                    className={cn(
+                      "h-9 rounded-xl font-mono text-xs font-semibold transition-colors",
+                      surveyScore === n
+                        ? "bg-emerald-500 text-zinc-950"
+                        : "border border-zinc-200/80 bg-[#F7F9F8] text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300"
+                    )}
+                  >
+                    {n}
+                  </button>
+                ))}
               </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Puntaje: <strong className="font-mono text-emerald-600">{surveyScore}/10</strong>
-                </label>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setSurveyScore(n)}
-                      className={cn(
-                        "h-8 rounded-xl font-mono text-xs font-semibold",
-                        surveyScore === n
-                          ? "bg-emerald-500 text-zinc-950"
-                          : "border border-zinc-200/80 bg-[#F7F9F8] text-zinc-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300"
-                      )}
-                    >
-                      {n}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Comentarios del inquilino
-                </label>
-                <textarea
-                  rows={2}
-                  value={surveyFeedback}
-                  onChange={(e) => setSurveyFeedback(e.target.value)}
-                  className="w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSurveyOpen(false)}
-                  className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-                >
-                  Guardar encuesta
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                Comentarios del inquilino
+              </label>
+              <textarea
+                rows={2}
+                value={surveyFeedback}
+                onChange={(e) => setSurveyFeedback(e.target.value)}
+                className="w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setError(null);
+                  setSurveyOpen(false);
+                }}
+                className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isPending}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
+                {isPending ? "Guardando..." : "Guardar encuesta"}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
     </div>
   );
 }

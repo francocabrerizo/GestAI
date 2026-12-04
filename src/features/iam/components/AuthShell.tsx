@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
+import { GestBrandMark } from "@/shared/ui";
 
 interface AuthShellProps {
   title: string;
@@ -30,11 +30,9 @@ export function AuthShell({
       <div className="relative w-full max-w-[440px]">
         <div className="mb-8 flex flex-col items-center text-center">
           <div className="mb-4 flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-emerald-500/15 ring-1 ring-emerald-500/30 dark:bg-emerald-400/10 dark:ring-emerald-400/25">
-              <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
+            <GestBrandMark size="md" />
             <span className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-100">
-              GestAI
+              Gest
             </span>
           </div>
 

@@ -2,8 +2,9 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Loader2, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import type { Currency, DealStage } from "@/shared/db/types";
+import { InlineAlert, Modal } from "@/shared/ui";
 import { createDealAction, updateDealAction } from "../actions";
 import {
   DEAL_STAGE_COLUMNS,
@@ -68,6 +69,7 @@ export function DealFormModal({
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isPending) return;
     setError(null);
 
     startTransition(async () => {
@@ -121,30 +123,15 @@ export function DealFormModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#111313]">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-              {isEditing ? "Editar oportunidad" : "Nueva oportunidad en embudo"}
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Regla híbrida activa: si no eliges agente y la propiedad tiene
-              responsable, se asigna automáticamente; de lo contrario entra a
-              cola sin asignar.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar modal"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200/80 text-zinc-500 transition-colors hover:text-zinc-900 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:text-zinc-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+    <Modal
+      open
+      onClose={onClose}
+      title={isEditing ? "Editar oportunidad" : "Nueva oportunidad en embudo"}
+      subtitle="Si no eliges agente y la propiedad tiene responsable, se asigna automáticamente; de lo contrario entra a cola sin asignar."
+      maxWidth="2xl"
+      preventClose={isPending}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Título de la oportunidad *
@@ -341,10 +328,11 @@ export function DealFormModal({
           </div>
 
           {error ? (
-            <div className="flex items-center gap-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
           ) : null}
 
           <div className="flex items-center justify-end gap-2 pt-2">
@@ -352,7 +340,7 @@ export function DealFormModal({
               type="button"
               onClick={onClose}
               disabled={isPending}
-              className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              className="h-10 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
             >
               Cancelar
             </button>
@@ -362,11 +350,14 @@ export function DealFormModal({
               className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
             >
               {isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              {isEditing ? "Guardar cambios" : "Crear oportunidad"}
+              {isPending
+                ? "Guardando..."
+                : isEditing
+                  ? "Guardar cambios"
+                  : "Crear oportunidad"}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }
