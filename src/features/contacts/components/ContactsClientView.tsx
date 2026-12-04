@@ -1,39 +1,45 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
-  Activity,
-  ArrowUpRight,
-  Camera,
-  ChevronDown,
-  ChevronUp,
-  Info,
-  Loader2,
+  CalendarClock,
   Mail,
-  MessageSquare,
   Phone,
   Plus,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
-  Trash2,
   UserSquare2,
+  X,
 } from "lucide-react";
 import type { ContactRole, Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { shiftIsoDateDays } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
 import {
+  Badge,
+  Button,
   ConfirmDialog,
   EmptyState,
-  InlineAlert,
-  Modal,
+  PageHeader,
   SafeImage,
+  SurfaceCard,
+  useToast,
+  type BadgeVariant,
 } from "@/shared/ui";
 import {
   getContactHistoryAction,
+  quickUpdateContactAction,
   softDeleteContactAction,
   uploadContactAvatarAction,
 } from "../actions";
@@ -41,57 +47,35 @@ import {
   CONTACT_CATEGORY_LABELS,
   CONTACT_ROLE_LABELS,
   CONTACT_STATUS_LABELS,
+  getContactInitials,
   type ContactCategoryFilter,
   type ContactHistoryData,
   type ContactListItem,
-  type RecentContactMessage,
+  type ContactStatus,
 } from "../domain";
+import { ContactDetailModal } from "./ContactDetailModal";
 import { ContactFormModal } from "./ContactFormModal";
 
 interface ContactsClientViewProps {
   contacts: ContactListItem[];
-  recentMessages: RecentContactMessage[];
   agents: Array<{ userId: string; fullName: string }>;
   canWrite: boolean;
+  canChatWrite: boolean;
   canUseAi: boolean;
   defaultCurrency: Currency;
   organizationName: string;
   organizationTimezone: string;
+  todayIso: string;
 }
 
-const HISTORY_PAYMENT_STATUS_LABELS: Record<string, string> = {
-  paid: "Pagado",
-  pending: "Pendiente",
-  overdue: "Vencido",
-  canceled: "Anulado",
-};
+type SortOption = "newest" | "alpha" | "next_payment";
 
-const HISTORY_ENTRY_TYPE_LABELS: Record<string, string> = {
-  rent_income: "Cobro alquiler",
-  owner_settlement: "Liquidación propietario",
-  commission_income: "Comisión",
-  maintenance_expense: "Gasto mantenimiento",
-  deposit: "Depósito",
-  other: "Movimiento",
-};
-
-const HISTORY_DEAL_STAGE_LABELS: Record<string, string> = {
-  new_lead: "Nuevo lead",
-  ai_qualified: "Calificado IA",
-  visit_scheduled: "Visita agendada",
-  proposal_sent: "Propuesta enviada",
-  negotiation: "Negociación",
-  closed_won: "Cerrado ganado",
-  closed_lost: "Cerrado perdido",
-};
-
-const HISTORY_CONTRACT_STATUS_LABELS: Record<string, string> = {
-  draft: "Borrador",
-  active: "Vigente",
-  expiring: "Por vencer",
-  expired: "Vencido",
-  terminated: "Rescindido",
-};
+type OptimisticContactPatch = Partial<
+  Pick<
+    ContactListItem,
+    "status" | "assignedTo" | "assignedAgentName" | "avatarSignedUrl"
+  >
+>;
 
 const CATEGORY_FILTERS: ContactCategoryFilter[] = [
   "all",
@@ -102,7 +86,7 @@ const CATEGORY_FILTERS: ContactCategoryFilter[] = [
 ];
 
 const ROLE_FILTERS: Array<{ id: "all" | ContactRole; label: string }> = [
-  { id: "all", label: "Todos los roles" },
+  { id: "all", label: "Todos" },
   { id: "lead", label: "Leads" },
   { id: "owner", label: "Propietarios" },
   { id: "tenant", label: "Inquilinos" },
@@ -110,25 +94,64 @@ const ROLE_FILTERS: Array<{ id: "all" | ContactRole; label: string }> = [
   { id: "provider", label: "Proveedores" },
 ];
 
+const STATUS_BADGE_VARIANT: Record<ContactStatus, BadgeVariant> = {
+  active: "emerald",
+  inactive: "amber",
+  archived: "neutral",
+};
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
 export function ContactsClientView({
   contacts,
-  recentMessages,
   agents,
   canWrite,
+  canChatWrite,
   canUseAi,
   defaultCurrency,
   organizationName,
   organizationTimezone,
+  todayIso,
 }: ContactsClientViewProps) {
   const router = useRouter();
+  const toast = useToast();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Filtros y orden (RF-01)
   const [categoryFilter, setCategoryFilter] =
     useState<ContactCategoryFilter>("all");
   const [roleFilter, setRoleFilter] = useState<"all" | ContactRole>("all");
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [search, setSearch] = useState("");
-  const [expandedId, setExpandedId] = useState<string | null>(
-    contacts[0]?.id ?? null
-  );
 
+  // Estado optimista 0ms (RNF)
+  const [optimisticPatches, setOptimisticPatches] = useState<
+    Record<string, OptimisticContactPatch>
+  >({});
+  const [optimisticDeletedIds, setOptimisticDeletedIds] = useState<
+    Record<string, true>
+  >({});
+
+  // Ventana modal de detalle + historial integrado (RF-02)
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(
+    null
+  );
+  const [historyCache, setHistoryCache] = useState<
+    Record<string, ContactHistoryData>
+  >({});
+  const [historyErrorState, setHistoryErrorState] = useState<{
+    contactId: string;
+    message: string;
+  } | null>(null);
+  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
+
+  // Asistente de 3 pasos (RF-03) y confirmaciones
   const [formOpen, setFormOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<ContactListItem | null>(
     null
@@ -136,570 +159,874 @@ export function ContactsClientView({
   const [deleteTarget, setDeleteTarget] = useState<ContactListItem | null>(
     null
   );
-  const [historyContact, setHistoryContact] = useState<ContactListItem | null>(
+  const [uploadingAvatarId, setUploadingAvatarId] = useState<string | null>(
     null
   );
-  const [historyData, setHistoryData] = useState<ContactHistoryData | null>(
-    null
-  );
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [loadingHistory, startHistoryTransition] = useTransition();
-  const [uploadingId, setUploadingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isMutating, startMutateTransition] = useTransition();
+  const [, startMutationTransition] = useTransition();
 
-  const filteredContacts = contacts.filter((c) => {
-    if (categoryFilter !== "all" && c.categoryTag !== categoryFilter) {
-      return false;
+  const soonThresholdIso = useMemo(
+    () => shiftIsoDateDays(todayIso, 7),
+    [todayIso]
+  );
+
+  // Lista combinada con parches optimistas
+  const visibleContacts = useMemo(() => {
+    return contacts
+      .filter((c) => !optimisticDeletedIds[c.id])
+      .map((c) => {
+        const patch = optimisticPatches[c.id];
+        return patch ? { ...c, ...patch } : c;
+      });
+  }, [contacts, optimisticPatches, optimisticDeletedIds]);
+
+  // Contadores reales en vivo para Operación y Rol (RF-01)
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ContactCategoryFilter, number> = {
+      all: visibleContacts.length,
+      purchased: 0,
+      for_sale: 0,
+      rented: 0,
+      for_rent: 0,
+    };
+    for (const c of visibleContacts) {
+      if (c.categoryTag !== "none") {
+        counts[c.categoryTag] += 1;
+      }
     }
-    if (roleFilter !== "all" && !c.contactRoles.includes(roleFilter)) {
-      return false;
+    return counts;
+  }, [visibleContacts]);
+
+  const roleCounts = useMemo(() => {
+    const counts: Record<"all" | ContactRole, number> = {
+      all: visibleContacts.length,
+      lead: 0,
+      owner: 0,
+      tenant: 0,
+      buyer: 0,
+      provider: 0,
+      other: 0,
+    };
+    for (const c of visibleContacts) {
+      for (const role of c.contactRoles) {
+        counts[role] += 1;
+      }
     }
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      return (
-        c.fullName.toLowerCase().includes(q) ||
-        (c.email ?? "").toLowerCase().includes(q) ||
-        (c.phone ?? "").toLowerCase().includes(q) ||
-        (c.nationalId ?? "").toLowerCase().includes(q) ||
-        c.tags.some((t) => t.toLowerCase().includes(q))
+    return counts;
+  }, [visibleContacts]);
+
+  const hasActiveFilters =
+    categoryFilter !== "all" ||
+    roleFilter !== "all" ||
+    agentFilter !== "all" ||
+    sortBy !== "newest" ||
+    search.trim().length > 0;
+
+  // Filtrado y ordenamiento en tiempo real
+  const filteredContacts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+
+    const filtered = visibleContacts.filter((c) => {
+      if (categoryFilter !== "all" && c.categoryTag !== categoryFilter) {
+        return false;
+      }
+      if (roleFilter !== "all" && !c.contactRoles.includes(roleFilter)) {
+        return false;
+      }
+      if (agentFilter === "unassigned" && c.assignedTo !== null) {
+        return false;
+      }
+      if (
+        agentFilter !== "all" &&
+        agentFilter !== "unassigned" &&
+        c.assignedTo !== agentFilter
+      ) {
+        return false;
+      }
+      if (q) {
+        const haystack = [
+          c.fullName,
+          c.email,
+          c.phone,
+          c.nationalId,
+          c.instagramHandle,
+          c.assignedAgentName,
+          ...c.tags,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (sortBy === "newest") return filtered;
+
+    if (sortBy === "alpha") {
+      return [...filtered].sort((a, b) =>
+        a.fullName.localeCompare(b.fullName, "es", { sensitivity: "base" })
       );
     }
-    return true;
-  });
 
-  function openHistory(contact: ContactListItem) {
-    setHistoryContact(contact);
-    setHistoryData(null);
-    setHistoryError(null);
-    startHistoryTransition(async () => {
-      const res = await getContactHistoryAction(contact.id);
-      if (!res.ok || !res.data) {
-        setHistoryError(res.error ?? "No se pudo cargar el historial.");
+    // "next_payment": quienes tienen próximo pago primero, ordenados por vencimiento más cercano
+    return [...filtered].sort((a, b) => {
+      const aDue = a.nextDuePayment?.date?.slice(0, 10) ?? null;
+      const bDue = b.nextDuePayment?.date?.slice(0, 10) ?? null;
+      if (!aDue && !bDue) {
+        return a.fullName.localeCompare(b.fullName, "es", {
+          sensitivity: "base",
+        });
+      }
+      if (!aDue) return 1;
+      if (!bDue) return -1;
+      return aDue.localeCompare(bDue);
+    });
+  }, [
+    visibleContacts,
+    categoryFilter,
+    roleFilter,
+    agentFilter,
+    search,
+    sortBy,
+  ]);
+
+  const selectedContact = useMemo(() => {
+    if (!selectedContactId) return null;
+    return visibleContacts.find((c) => c.id === selectedContactId) ?? null;
+  }, [visibleContacts, selectedContactId]);
+
+  const loadContactHistory = useCallback(async (contactId: string) => {
+    setLoadingHistoryId(contactId);
+    setHistoryErrorState((prev) =>
+      prev?.contactId === contactId ? null : prev
+    );
+
+    const res = await getContactHistoryAction(contactId);
+    setLoadingHistoryId((curr) => (curr === contactId ? null : curr));
+
+    if (!res.ok || !res.data) {
+      setHistoryErrorState({
+        contactId,
+        message: res.error ?? "No se pudo cargar el historial.",
+      });
+      return;
+    }
+
+    const payload = res.data;
+    setHistoryCache((prev) => ({ ...prev, [contactId]: payload }));
+  }, []);
+
+  function handleOpenContact(contact: ContactListItem) {
+    setSelectedContactId(contact.id);
+    if (!historyCache[contact.id]) {
+      void loadContactHistory(contact.id);
+    }
+  }
+
+  function clearAllFilters() {
+    setCategoryFilter("all");
+    setRoleFilter("all");
+    setAgentFilter("all");
+    setSortBy("newest");
+    setSearch("");
+  }
+
+  // Atajo `/` para enfocar el buscador local (sin tocar AppShell)
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      const hasOpenOverlay =
+        selectedContactId !== null || formOpen || deleteTarget !== null;
+
+      if (
+        event.key === "/" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !hasOpenOverlay &&
+        !isEditableElement(event.target)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [selectedContactId, formOpen, deleteTarget]);
+
+  // Cambio rápido de estado (0ms Optimistic + rollback + Toast)
+  function handleQuickStatusChange(
+    contact: ContactListItem,
+    nextStatus: ContactStatus
+  ) {
+    if (!canWrite || contact.status === nextStatus) return;
+
+    const prevPatch = optimisticPatches[contact.id];
+    setOptimisticPatches((prev) => ({
+      ...prev,
+      [contact.id]: { ...prev[contact.id], status: nextStatus },
+    }));
+
+    startMutationTransition(async () => {
+      const res = await quickUpdateContactAction({
+        contactId: contact.id,
+        status: nextStatus,
+      });
+
+      if (!res.ok) {
+        setOptimisticPatches((prev) => {
+          const next = { ...prev };
+          if (prevPatch) {
+            next[contact.id] = prevPatch;
+          } else {
+            delete next[contact.id];
+          }
+          return next;
+        });
+        toast.error(
+          "No se pudo cambiar el estado",
+          res.error ?? "Intenta nuevamente."
+        );
         return;
       }
-      setHistoryData(res.data);
+
+      toast.success(
+        "Estado actualizado",
+        `${contact.fullName} ahora figura como ${CONTACT_STATUS_LABELS[nextStatus]}.`
+      );
+      router.refresh();
     });
   }
 
+  // Cambio rápido de agente responsable (0ms Optimistic + rollback + Toast)
+  function handleQuickAgentChange(
+    contact: ContactListItem,
+    nextAgentId: string
+  ) {
+    if (!canWrite) return;
+    const normalizedId = nextAgentId.trim() ? nextAgentId : null;
+    if (contact.assignedTo === normalizedId) return;
+
+    const prevPatch = optimisticPatches[contact.id];
+    const agentName = normalizedId
+      ? (agents.find((a) => a.userId === normalizedId)?.fullName ?? null)
+      : null;
+
+    setOptimisticPatches((prev) => ({
+      ...prev,
+      [contact.id]: {
+        ...prev[contact.id],
+        assignedTo: normalizedId,
+        assignedAgentName: agentName,
+      },
+    }));
+
+    startMutationTransition(async () => {
+      const res = await quickUpdateContactAction({
+        contactId: contact.id,
+        assignedTo: normalizedId,
+      });
+
+      if (!res.ok) {
+        setOptimisticPatches((prev) => {
+          const next = { ...prev };
+          if (prevPatch) {
+            next[contact.id] = prevPatch;
+          } else {
+            delete next[contact.id];
+          }
+          return next;
+        });
+        toast.error(
+          "No se pudo cambiar el responsable",
+          res.error ?? "Intenta nuevamente."
+        );
+        return;
+      }
+
+      toast.success(
+        "Responsable actualizado",
+        agentName
+          ? `Asignado a ${agentName}.`
+          : "Quedó sin agente asignado (gestión del broker)."
+      );
+      router.refresh();
+    });
+  }
+
+  // Subida/cambio de foto de avatar desde la ventana de detalle
   async function handleAvatarUpload(
     contactId: string,
     event: React.ChangeEvent<HTMLInputElement>
   ) {
-    if (!canWrite || uploadingId !== null) return;
+    if (!canWrite || uploadingAvatarId !== null) return;
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
 
-    setError(null);
-    setUploadingId(contactId);
+    const prevPatch = optimisticPatches[contactId];
+    const previewUrl = URL.createObjectURL(file);
+
+    setUploadingAvatarId(contactId);
+    setOptimisticPatches((prev) => ({
+      ...prev,
+      [contactId]: { ...prev[contactId], avatarSignedUrl: previewUrl },
+    }));
+
     try {
       const formData = new FormData();
       formData.append("contactId", contactId);
       formData.append("file", file);
       const res = await uploadContactAvatarAction(formData);
+
       if (!res.ok) {
-        setError(res.error ?? "No se pudo subir la foto.");
+        setOptimisticPatches((prev) => {
+          const next = { ...prev };
+          if (prevPatch) {
+            next[contactId] = prevPatch;
+          } else {
+            delete next[contactId];
+          }
+          return next;
+        });
+        toast.error(
+          "No se pudo subir la foto",
+          res.error ?? "Intenta nuevamente."
+        );
         return;
       }
+
+      if (res.data?.signedUrl) {
+        setOptimisticPatches((prev) => ({
+          ...prev,
+          [contactId]: {
+            ...prev[contactId],
+            avatarSignedUrl: res.data?.signedUrl ?? null,
+          },
+        }));
+      }
+
+      toast.success("Foto actualizada");
       router.refresh();
     } finally {
-      setUploadingId(null);
+      URL.revokeObjectURL(previewUrl);
+      setUploadingAvatarId(null);
     }
   }
 
-  function confirmSoftDelete() {
-    if (!canWrite || !deleteTarget || isMutating) return;
-    const targetId = deleteTarget.id;
-    setError(null);
-    startMutateTransition(async () => {
-      const res = await softDeleteContactAction(targetId);
+  // Soft delete en 0ms optimista con rollback + Toast
+  function confirmSoftDeleteContact() {
+    if (!canWrite || !deleteTarget) return;
+
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    if (selectedContactId === target.id) {
+      setSelectedContactId(null);
+    }
+    setOptimisticDeletedIds((prev) => ({ ...prev, [target.id]: true }));
+
+    startMutationTransition(async () => {
+      const res = await softDeleteContactAction(target.id);
       if (!res.ok) {
-        setError(res.error ?? "No se pudo eliminar el contacto.");
+        setOptimisticDeletedIds((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        toast.error(
+          "No se pudo eliminar el contacto",
+          res.error ?? "Intenta nuevamente."
+        );
         return;
       }
-      setDeleteTarget(null);
-      if (expandedId === targetId) setExpandedId(null);
+
+      toast.success("Contacto eliminado", target.fullName);
       router.refresh();
     });
   }
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            Directorio 360° · {organizationName}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
-            Contactos
-          </h1>
-          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Propietarios, inquilinos, leads y compradores con roles múltiples,
-            estado de pagos y acceso directo al Inbox.
-          </p>
-        </div>
+    <div className="space-y-5 pb-24 lg:pb-6">
+      {/* Cabecera editorial Gest v2 */}
+      <PageHeader
+        kicker={`Agenda de clientes · ${organizationName}`}
+        title="Contactos"
+        subtitle="Propietarios, inquilinos, leads y compradores en un directorio claro, sin duplicados."
+        actions={
+          <>
+            {canUseAi ? (
+              <Button
+                variant="ai"
+                onClick={() =>
+                  openGestAiCopilot(
+                    "Quiero registrar un nuevo contacto en mi agenda: "
+                  )
+                }
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Alta con Gest AI
+              </Button>
+            ) : null}
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {canUseAi ? (
-            <button
-              type="button"
-              onClick={() =>
-                openGestAiCopilot(
-                  "Registra un nuevo contacto con los siguientes datos: "
-                )
-              }
-              className="inline-flex h-10 items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/15 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Alta vía IA
-            </button>
-          ) : null}
+            {canWrite ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setEditingContact(null);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Nuevo contacto
+              </Button>
+            ) : null}
+          </>
+        }
+      />
 
-          {canWrite ? (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingContact(null);
-                setFormOpen(true);
-              }}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Nuevo contacto
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      {error && !deleteTarget ? (
-        <InlineAlert
-          variant="error"
-          message={error}
-          onDismiss={() => setError(null)}
-        />
-      ) : null}
-
-      {/* Mobile horizontal filter chips (Operación + Rol múltiple) */}
+      {/* Chips horizontales desplazables en móvil y tablet (<xl) con contadores reales */}
       <div className="space-y-2 xl:hidden">
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {CATEGORY_FILTERS.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategoryFilter(cat)}
-              className={cn(
-                "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
-                categoryFilter === cat
-                  ? "bg-emerald-500 font-semibold text-zinc-950"
-                  : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
-              )}
-            >
-              {CONTACT_CATEGORY_LABELS[cat]}
-            </button>
-          ))}
+        <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1">
+          {CATEGORY_FILTERS.map((cat) => {
+            const active = categoryFilter === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97]",
+                  active
+                    ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                <span>{CONTACT_CATEGORY_LABELS[cat]}</span>
+                <span
+                  className={cn(
+                    "font-mono text-[11px] tabular-nums",
+                    active
+                      ? "text-white/85 dark:text-[#090A0A]/80"
+                      : "text-[var(--text-muted)]"
+                  )}
+                >
+                  {categoryCounts[cat]}
+                </span>
+              </button>
+            );
+          })}
         </div>
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
-          {ROLE_FILTERS.map((rf) => (
+
+        <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1">
+          {ROLE_FILTERS.map((rf) => {
+            const active = roleFilter === rf.id;
+            return (
+              <button
+                key={rf.id}
+                type="button"
+                onClick={() => setRoleFilter(rf.id)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
+                  active
+                    ? "border border-emerald-500/40 bg-emerald-500/14 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/14 dark:text-emerald-300"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                )}
+              >
+                <span>{rf.label}</span>
+                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                  {roleCounts[rf.id]}
+                </span>
+              </button>
+            );
+          })}
+
+          {hasActiveFilters ? (
             <button
-              key={rf.id}
               type="button"
-              onClick={() => setRoleFilter(rf.id)}
-              className={cn(
-                "shrink-0 rounded-full px-3 py-1 text-[11px] font-medium transition-colors",
-                roleFilter === rf.id
-                  ? "bg-emerald-500/15 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:bg-emerald-400/15 dark:text-emerald-300"
-                  : "border border-zinc-200/80 bg-white/80 text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-400"
-              )}
+              onClick={clearAllFilters}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
             >
-              {rf.label}
+              <RotateCcw className="h-3 w-3" />
+              Limpiar filtros
             </button>
-          ))}
+          ) : null}
         </div>
       </div>
 
-      {/* 3-Column Desktop Layout */}
-      <div className="grid gap-6 xl:grid-cols-12">
-        {/* Sub-barra lateral de filtros */}
-        <aside className="hidden space-y-4 xl:col-span-2 xl:block">
-          <div className="rounded-3xl border border-zinc-200/70 bg-white p-3.5 dark:border-white/[0.06] dark:bg-[#111313]">
-            <p className="mb-2.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Operación
-            </p>
-            <div className="space-y-1">
+      {/* Layout limpio de 2 zonas: Sub-barra compacta + Grilla amplia */}
+      <div className="flex flex-col gap-5 xl:flex-row xl:items-start">
+        {/* RF-01: Sub-barra lateral de filtros (Desktop xl+) */}
+        <aside className="hidden space-y-4 xl:sticky xl:top-6 xl:block xl:w-[224px] xl:shrink-0">
+          <SurfaceCard padding="sm" className="space-y-3">
+            <div className="flex items-center justify-between px-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Operación
+              </p>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  Limpiar
+                </button>
+              ) : null}
+            </div>
+
+            <nav aria-label="Filtrar por operación" className="space-y-1">
               {CATEGORY_FILTERS.map((cat) => {
-                const count =
-                  cat === "all"
-                    ? contacts.length
-                    : contacts.filter((c) => c.categoryTag === cat).length;
+                const active = categoryFilter === cat;
                 return (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setCategoryFilter(cat)}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium transition-colors",
-                      categoryFilter === cat
-                        ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
-                        : "text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-white/[0.04]"
+                      "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                      active
+                        ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     )}
                   >
-                    <span>{CONTACT_CATEGORY_LABELS[cat]}</span>
-                    <span className="font-mono text-[11px]">{count}</span>
+                    <span className="truncate">
+                      {CONTACT_CATEGORY_LABELS[cat]}
+                    </span>
+                    <span
+                      className={cn(
+                        "font-mono text-[11px] tabular-nums",
+                        active
+                          ? "text-white/90 dark:text-[#090A0A]/80"
+                          : "text-[var(--text-muted)]"
+                      )}
+                    >
+                      {categoryCounts[cat]}
+                    </span>
                   </button>
                 );
               })}
-            </div>
-          </div>
+            </nav>
+          </SurfaceCard>
 
-          <div className="rounded-3xl border border-zinc-200/70 bg-white p-3.5 dark:border-white/[0.06] dark:bg-[#111313]">
-            <p className="mb-2.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-              Rol múltiple
+          <SurfaceCard padding="sm" className="space-y-2.5">
+            <p className="px-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Rol
             </p>
-            <div className="space-y-1">
-              {ROLE_FILTERS.map((rf) => (
-                <button
-                  key={rf.id}
-                  type="button"
-                  onClick={() => setRoleFilter(rf.id)}
-                  className={cn(
-                    "flex w-full items-center justify-between rounded-2xl px-3 py-1.5 text-xs font-medium transition-colors",
-                    roleFilter === rf.id
-                      ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
-                      : "text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-white/[0.04]"
-                  )}
-                >
-                  <span>{rf.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+            <nav aria-label="Filtrar por rol" className="space-y-1">
+              {ROLE_FILTERS.map((rf) => {
+                const active = roleFilter === rf.id;
+                return (
+                  <button
+                    key={rf.id}
+                    type="button"
+                    onClick={() => setRoleFilter(rf.id)}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                      active
+                        ? "bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    <span className="truncate">{rf.label}</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                      {roleCounts[rf.id]}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+          </SurfaceCard>
         </aside>
 
-        {/* Lista central con ficha desplegable */}
-        <section className="space-y-4 xl:col-span-6">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por nombre, DNI, teléfono, email o etiqueta..."
-              className="h-10 w-full rounded-full border border-zinc-200/80 bg-white pl-10 pr-4 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.06] dark:bg-[#111313] dark:text-zinc-100 dark:placeholder:text-zinc-500"
-            />
-          </div>
+        {/* Área principal amplia: Buscador + Filtros operativos + Grilla de contactos */}
+        <section className="min-w-0 flex-1 space-y-4">
+          <SurfaceCard padding="sm" className="space-y-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar por nombre, teléfono, correo, DNI o etiqueta..."
+                className="h-10 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-10 pr-12 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
+              />
+              {search ? (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  aria-label="Borrar búsqueda"
+                  className="absolute right-2.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <kbd className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] sm:inline-block">
+                  /
+                </kbd>
+              )}
+            </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="hidden items-center text-[var(--text-muted)] sm:inline-flex">
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </span>
+
+              {/* Filtro por agente */}
+              <select
+                aria-label="Filtrar por agente responsable"
+                value={agentFilter}
+                onChange={(e) => setAgentFilter(e.target.value)}
+                className="h-8 max-w-[190px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+              >
+                <option value="all">Todos los agentes</option>
+                <option value="unassigned">Sin asignar (broker)</option>
+                {agents.map((agent) => (
+                  <option key={agent.userId} value={agent.userId}>
+                    {agent.fullName}
+                  </option>
+                ))}
+              </select>
+
+              {/* Orden */}
+              <select
+                aria-label="Ordenar contactos"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+              >
+                <option value="newest">Más recientes</option>
+                <option value="alpha">A – Z</option>
+                <option value="next_payment">Con próximo pago</option>
+              </select>
+
+              <div className="ml-auto flex items-center gap-2">
+                <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                  {filteredContacts.length} de {visibleContacts.length}
+                </span>
+
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="inline-flex h-7 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/18 dark:text-emerald-300"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Limpiar filtros
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </SurfaceCard>
+
+          {/* Grilla amplia responsiva de tarjetas compactas (2 a 3 columnas desktop, 1 móvil) */}
           {filteredContacts.length === 0 ? (
             <EmptyState
               icon={<UserSquare2 className="h-5 w-5" />}
-              title="No hay contactos en este filtro"
-              description="Registra un propietario, inquilino o lead para vincularlo a propiedades, embudo y alquileres."
+              title={
+                hasActiveFilters
+                  ? "No encontramos contactos con esos filtros"
+                  : "Todavía no cargaste contactos"
+              }
+              description={
+                hasActiveFilters
+                  ? "Prueba limpiando los filtros o buscando por otro nombre, teléfono o etiqueta."
+                  : canWrite
+                    ? "Agrega tu primer propietario, inquilino o lead en segundos."
+                    : "Cuando se registren clientes en tu inmobiliaria aparecerán aquí."
+              }
+              action={
+                hasActiveFilters ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={clearAllFilters}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Limpiar filtros
+                  </Button>
+                ) : canWrite ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setEditingContact(null);
+                      setFormOpen(true);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Nuevo contacto
+                  </Button>
+                ) : undefined
+              }
             />
           ) : (
-            <div className="space-y-3">
+            <div className="grid gap-3.5 sm:grid-cols-2 2xl:grid-cols-3">
               {filteredContacts.map((contact) => {
-                const isExpanded = expandedId === contact.id;
-                const initials = contact.fullName
-                  .split(" ")
-                  .filter(Boolean)
-                  .slice(0, 2)
-                  .map((p) => p[0]?.toUpperCase())
-                  .join("");
+                const initials = getContactInitials(contact.fullName);
+                const due = contact.nextDuePayment;
+                const dueIso = due?.date?.slice(0, 10) ?? "";
+                const isOverdue =
+                  Boolean(due) &&
+                  (due!.status === "overdue" ||
+                    (Boolean(dueIso) && dueIso < todayIso));
+                const isDueSoon =
+                  Boolean(due) &&
+                  !isOverdue &&
+                  Boolean(dueIso) &&
+                  dueIso <= soonThresholdIso;
 
                 return (
-                  <article
+                  <button
                     key={contact.id}
-                    className="rounded-3xl border border-zinc-200/70 bg-white transition-colors dark:border-white/[0.06] dark:bg-[#111313]"
+                    type="button"
+                    onClick={() => handleOpenContact(contact)}
+                    className="group flex min-w-0 flex-col justify-between gap-3.5 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left shadow-[0_1px_2px_rgba(12,15,14,0.03)] transition-all duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/45 active:scale-[0.99] dark:shadow-none"
                   >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedId(isExpanded ? null : contact.id)
-                      }
-                      className="flex w-full items-center justify-between gap-3 p-4 text-left"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <SafeImage
-                          src={contact.avatarSignedUrl}
-                          alt={contact.fullName}
-                          className="h-11 w-11 shrink-0 rounded-2xl object-cover"
-                          fallback={
-                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-xs font-semibold text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300">
-                              {initials || "CT"}
-                            </div>
-                          }
-                        />
+                    {/* Cabecera de tarjeta: Avatar + Nombre + Estado */}
+                    <div className="flex min-w-0 items-start gap-3">
+                      <SafeImage
+                        src={contact.avatarSignedUrl}
+                        alt={contact.fullName}
+                        className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-1 ring-inset ring-[var(--border-subtle)]"
+                        fallback={
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/12 dark:text-emerald-300">
+                            {initials}
+                          </div>
+                        }
+                      />
 
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <h3 className="truncate text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                              {contact.fullName}
-                            </h3>
-                            <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
-                              {CONTACT_STATUS_LABELS[contact.status]}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                            {contact.fullName}
+                          </h3>
+                          <Badge
+                            variant={STATUS_BADGE_VARIANT[contact.status]}
+                            className="shrink-0"
+                          >
+                            {CONTACT_STATUS_LABELS[contact.status]}
+                          </Badge>
+                        </div>
+
+                        {/* Pills de rol */}
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {contact.contactRoles.map((role) => (
+                            <span
+                              key={role}
+                              className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
+                            >
+                              {CONTACT_ROLE_LABELS[role]}
                             </span>
-                          </div>
-
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {contact.contactRoles.map((role) => (
-                              <span
-                                key={role}
-                                className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
-                              >
-                                {CONTACT_ROLE_LABELS[role]}
-                              </span>
-                            ))}
-                          </div>
+                          ))}
                         </div>
                       </div>
+                    </div>
 
-                      {isExpanded ? (
-                        <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
-                      )}
-                    </button>
+                    {/* Datos de contacto truncados */}
+                    <div className="space-y-1 text-xs text-[var(--text-secondary)]">
+                      {contact.phone ? (
+                        <p className="flex min-w-0 items-center gap-1.5">
+                          <Phone className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <span className="truncate font-mono text-[11px]">
+                            {contact.phone}
+                          </span>
+                        </p>
+                      ) : null}
 
-                    {/* Ficha desplegable completa */}
-                    {isExpanded ? (
-                      <div className="space-y-4 border-t border-zinc-200/60 px-4 pb-4 pt-3.5 dark:border-white/[0.06]">
-                        <div className="grid gap-3 rounded-2xl bg-[#F7F9F8] p-3.5 text-xs sm:grid-cols-2 dark:bg-[#090A0A]">
-                          <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500">
-                              Edad / DNI
+                      {contact.email ? (
+                        <p className="flex min-w-0 items-center gap-1.5">
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <span className="truncate text-[11px]">
+                            {contact.email}
+                          </span>
+                        </p>
+                      ) : null}
+
+                      {!contact.phone && !contact.email ? (
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          {contact.assignedAgentName
+                            ? `Atiende: ${contact.assignedAgentName}`
+                            : "Abrir ficha para ver detalles"}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {/* Píldora discreta si tiene próximo pago o vencimiento */}
+                    {due ? (
+                      <div
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-2xl px-3 py-2 text-[11px] ring-1 ring-inset",
+                          isOverdue
+                            ? "bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300"
+                            : isDueSoon
+                              ? "bg-amber-500/10 text-amber-800 ring-amber-500/25 dark:text-amber-300"
+                              : "bg-[var(--bg-inset)] text-[var(--text-secondary)] ring-[var(--border-subtle)]"
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                          <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">
+                            {isOverdue ? "Vencido" : "Próximo pago"} ·{" "}
+                            <span className="font-mono tabular-nums">
+                              {dueIso || "—"}
                             </span>
-                            <p className="font-mono text-zinc-900 dark:text-zinc-100">
-                              {contact.age !== null
-                                ? `${contact.age} años`
-                                : "Edad s/d"}{" "}
-                              · DNI {contact.nationalId ?? "s/d"}
-                            </p>
-                          </div>
-
-                          <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500">
-                              Contacto directo
-                            </span>
-                            <div className="space-y-0.5 text-zinc-800 dark:text-zinc-200">
-                              {contact.phone ? (
-                                <p className="flex items-center gap-1.5 font-mono text-[11px]">
-                                  <Phone className="h-3 w-3 text-emerald-500" />
-                                  {contact.phone}
-                                </p>
-                              ) : null}
-                              {contact.email ? (
-                                <p className="flex items-center gap-1.5 truncate text-[11px]">
-                                  <Mail className="h-3 w-3 text-emerald-500" />
-                                  {contact.email}
-                                </p>
-                              ) : null}
-                              {!contact.phone && !contact.email ? (
-                                <p className="text-zinc-500 dark:text-zinc-400">
-                                  Sin datos
-                                </p>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
-                              Último pago registrado
-                            </span>
-                            {contact.lastPaidPayment ? (
-                              <p className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                                {formatMoney(
-                                  contact.lastPaidPayment.amount,
-                                  contact.lastPaidPayment.currency
-                                )}{" "}
-                                · {contact.lastPaidPayment.date.slice(0, 10)}
-                              </p>
-                            ) : (
-                              <p className="text-zinc-500 dark:text-zinc-400">
-                                Sin pagos aún
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="space-y-1">
-                            <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
-                              Próximo pago
-                            </span>
-                            {contact.nextDuePayment ? (
-                              <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                                {formatMoney(
-                                  contact.nextDuePayment.amount,
-                                  contact.nextDuePayment.currency
-                                )}{" "}
-                                · Vence {contact.nextDuePayment.date.slice(0, 10)}
-                              </p>
-                            ) : (
-                              <p className="text-zinc-500 dark:text-zinc-400">
-                                Sin vencimientos
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {contact.notes ? (
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                            {contact.notes}
-                          </p>
-                        ) : null}
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openHistory(contact)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:text-emerald-300"
-                          >
-                            <Activity className="h-3.5 w-3.5" />
-                            Historial
-                          </button>
-
-                          <Link
-                            href={
-                              contact.conversationId
-                                ? `/chat?conversationId=${contact.conversationId}`
-                                : `/chat?contactId=${contact.id}`
-                            }
-                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:text-emerald-300"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            Mensaje
-                          </Link>
-
-                          {canWrite ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingContact(contact);
-                                  setFormOpen(true);
-                                }}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300"
-                              >
-                                <Info className="h-3.5 w-3.5" />
-                                Más info / Editar
-                              </button>
-
-                              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300">
-                                {uploadingId === contact.id ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Camera className="h-3.5 w-3.5" />
-                                )}
-                                Foto
-                                <input
-                                  type="file"
-                                  accept="image/jpeg,image/png,image/webp,image/avif"
-                                  onChange={(e) =>
-                                    handleAvatarUpload(contact.id, e)
-                                  }
-                                  className="sr-only"
-                                />
-                              </label>
-
-                              <button
-                                type="button"
-                                disabled={isMutating}
-                                onClick={() => {
-                                  setError(null);
-                                  setDeleteTarget(contact);
-                                }}
-                                className="ml-auto inline-flex h-8 items-center gap-1 rounded-full border border-red-500/20 px-3 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/10 disabled:opacity-50 dark:text-red-400"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Eliminar
-                              </button>
-                            </>
-                          ) : null}
-                        </div>
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono font-semibold tabular-nums">
+                          {formatMoney(due.amount, due.currency)}
+                        </span>
                       </div>
                     ) : null}
-                  </article>
+                  </button>
                 );
               })}
             </div>
           )}
         </section>
-
-        {/* Panel derecho: Últimos mensajes */}
-        <aside className="xl:col-span-4">
-          <div className="rounded-3xl border border-zinc-200/70 bg-white p-5 dark:border-white/[0.06] dark:bg-[#111313]">
-            <div className="mb-4 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/12 dark:text-emerald-400">
-                  <MessageSquare className="h-4 w-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                    Últimos mensajes
-                  </h2>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Conversaciones recientes en el Inbox
-                  </p>
-                </div>
-              </div>
-
-              <Link
-                href="/chat"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-3 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/12 dark:text-emerald-300"
-              >
-                Ir al chat
-                <ArrowUpRight className="h-3 w-3" />
-              </Link>
-            </div>
-
-            {recentMessages.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-zinc-300/80 bg-[#F7F9F8]/60 p-6 text-center text-xs text-zinc-500 dark:border-white/[0.08] dark:bg-[#090A0A]/60 dark:text-zinc-400">
-                Aún no hay conversaciones registradas. Cuando recibas o inicies
-                un chat aparecerá aquí con acceso directo.
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {recentMessages.map((msg) => (
-                  <div
-                    key={msg.conversationId}
-                    className="rounded-2xl border border-zinc-200/70 bg-[#F7F9F8] p-3.5 dark:border-white/[0.06] dark:bg-[#090A0A]"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-zinc-950 dark:text-zinc-100">
-                        {msg.contactName}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] uppercase text-emerald-700 dark:text-emerald-300">
-                        {msg.channel}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 break-words text-xs text-zinc-600 dark:text-zinc-400">
-                      {msg.preview}
-                    </p>
-                    <div className="mt-2.5 flex items-center justify-between">
-                      <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                        {msg.lastMessageAt
-                          ? formatDateTimeInTimezone(
-                              msg.lastMessageAt,
-                              organizationTimezone
-                            )
-                          : "Sin fecha"}
-                      </span>
-                      <Link
-                        href={`/chat?conversationId=${msg.conversationId}`}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
-                      >
-                        Ir al chat
-                        <ArrowUpRight className="h-3 w-3" />
-                      </Link>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
       </div>
 
-      {/* Modal de creación/edición */}
+      {/* Ventana emergente dedicada de Contacto (RF-02) */}
+      {selectedContact ? (
+        <ContactDetailModal
+          key={selectedContact.id}
+          contact={selectedContact}
+          open={Boolean(selectedContact)}
+          preventClose={Boolean(deleteTarget)}
+          onClose={() => {
+            if (!deleteTarget) {
+              setSelectedContactId(null);
+            }
+          }}
+          agents={agents}
+          canWrite={canWrite}
+          canChatWrite={canChatWrite}
+          organizationTimezone={organizationTimezone}
+          todayIso={todayIso}
+          historyData={historyCache[selectedContact.id] ?? null}
+          historyError={
+            historyErrorState?.contactId === selectedContact.id
+              ? historyErrorState.message
+              : null
+          }
+          loadingHistory={loadingHistoryId === selectedContact.id}
+          uploadingAvatar={uploadingAvatarId === selectedContact.id}
+          onUploadAvatar={handleAvatarUpload}
+          onQuickStatusChange={handleQuickStatusChange}
+          onQuickAgentChange={handleQuickAgentChange}
+          onEdit={(contactToEdit) => {
+            setSelectedContactId(null);
+            setEditingContact(contactToEdit);
+            setFormOpen(true);
+          }}
+          onRequestDelete={(contactToDelete) => {
+            setDeleteTarget(contactToDelete);
+          }}
+        />
+      ) : null}
+
+      {/* Asistente guiado de 3 pasos (RF-03) */}
       {formOpen ? (
         <ContactFormModal
           key={editingContact?.id ?? "new-contact"}
@@ -711,166 +1038,35 @@ export function ContactsClientView({
           editingContact={editingContact}
           agents={agents}
           defaultCurrency={defaultCurrency}
+          canUseAi={canUseAi}
+          onSaved={(savedId) => {
+            if (savedId) {
+              setOptimisticPatches((prev) => {
+                if (!prev[savedId]) return prev;
+                const next = { ...prev };
+                delete next[savedId];
+                return next;
+              });
+              void loadContactHistory(savedId);
+            }
+          }}
         />
       ) : null}
 
-      {/* Modal de historial real */}
-      <Modal
-        open={Boolean(historyContact)}
-        onClose={() => {
-          setHistoryContact(null);
-          setHistoryError(null);
-        }}
-        title={
-          historyContact
-            ? `Historial 360° · ${historyContact.fullName}`
-            : "Historial 360°"
-        }
-        subtitle="Pagos, oportunidades, contratos y visitas registradas"
-        maxWidth="xl"
-      >
-        <div className="space-y-4 text-xs">
-          {loadingHistory ? (
-            <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Cargando historial del contacto...
-            </div>
-          ) : historyError ? (
-            <InlineAlert variant="error" message={historyError} />
-          ) : !historyData ? (
-            <p className="text-zinc-500 dark:text-zinc-400">
-              Sin datos disponibles.
-            </p>
-          ) : (
-            <>
-              <div className="space-y-1.5">
-                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Movimientos y pagos ({historyData.payments.length})
-                </h3>
-                {historyData.payments.length === 0 ? (
-                  <p className="text-zinc-500 dark:text-zinc-400">
-                    Sin pagos registrados.
-                  </p>
-                ) : (
-                  historyData.payments.map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                    >
-                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
-                        {p.description ??
-                          HISTORY_ENTRY_TYPE_LABELS[p.entryType] ??
-                          p.entryType}
-                      </span>
-                      <span className="shrink-0 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                        {formatMoney(p.amount, p.currency)} (
-                        {HISTORY_PAYMENT_STATUS_LABELS[p.status] ?? p.status})
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Oportunidades ({historyData.deals.length})
-                </h3>
-                {historyData.deals.length === 0 ? (
-                  <p className="text-zinc-500 dark:text-zinc-400">
-                    Sin oportunidades activas.
-                  </p>
-                ) : (
-                  historyData.deals.map((d) => (
-                    <div
-                      key={d.id}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                    >
-                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
-                        {d.title}
-                      </span>
-                      <span className="shrink-0 font-medium text-emerald-700 dark:text-emerald-400">
-                        {HISTORY_DEAL_STAGE_LABELS[d.stage] ?? d.stage}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Contratos ({historyData.contracts.length})
-                </h3>
-                {historyData.contracts.length === 0 ? (
-                  <p className="text-zinc-500 dark:text-zinc-400">
-                    Sin contratos asociados.
-                  </p>
-                ) : (
-                  historyData.contracts.map((c) => (
-                    <div
-                      key={c.id}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                    >
-                      <span className="text-zinc-800 dark:text-zinc-200">
-                        {c.startDate} → {c.endDate} (
-                        {HISTORY_CONTRACT_STATUS_LABELS[c.status] ?? c.status})
-                      </span>
-                      <span className="shrink-0 font-mono font-semibold text-zinc-900 dark:text-zinc-100">
-                        {formatMoney(c.monthlyRent, c.currency)}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <h3 className="font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Visitas y eventos ({historyData.events.length})
-                </h3>
-                {historyData.events.length === 0 ? (
-                  <p className="text-zinc-500 dark:text-zinc-400">
-                    Sin eventos agendados.
-                  </p>
-                ) : (
-                  historyData.events.map((e) => (
-                    <div
-                      key={e.id}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F7F9F8] px-3 py-2 dark:bg-[#090A0A]"
-                    >
-                      <span className="min-w-0 truncate text-zinc-800 dark:text-zinc-200">
-                        {e.title}
-                      </span>
-                      <span className="shrink-0 font-mono text-zinc-500 dark:text-zinc-400">
-                        {formatDateTimeInTimezone(
-                          e.startAt,
-                          organizationTimezone
-                        )}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </Modal>
-
+      {/* Confirmación de eliminación lógica */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Eliminar contacto"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmSoftDeleteContact}
+        title="¿Eliminar este contacto?"
         description={
           deleteTarget
-            ? `¿Seguro que deseas archivar el contacto "${deleteTarget.fullName}"? El historial asociado permanecerá resguardado.`
+            ? `“${deleteTarget.fullName}” dejará de figurar en tu directorio activo. Su historial financiero y contratos previos se conservarán.`
             : ""
         }
-        confirmLabel="Eliminar contacto"
+        confirmLabel="Sí, eliminar"
+        cancelLabel="Cancelar"
         variant="danger"
-        isPending={isMutating}
-        error={error}
-        onClose={() => {
-          setError(null);
-          setDeleteTarget(null);
-        }}
-        onConfirm={confirmSoftDelete}
       />
     </div>
   );

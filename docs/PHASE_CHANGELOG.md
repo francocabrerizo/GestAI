@@ -344,3 +344,33 @@ Documento acumulativo de trazabilidad técnica, archivos modificados, seguridad 
   - `getMissingPropertyIntakeFields(draft)`: función pura que evalúa en orden conversacional los datos esenciales faltantes (`operation`, `propertyType`, `location`, `price`) y devuelve preguntas cortas en español natural listas para un bot paso a paso por WhatsApp o el copiloto Gest AI.
   - `normalizePropertyIntakeToPayload(draft, orgDefaults)`: normalizador compartido ya consumido por el asistente UI de 3 pasos, que aplica defaults de la inmobiliaria (`country`, `currency`, `areaUnit`, `city`), resuelve coherencia entre operación y estado (`purchased` → `sale + purchased`, impidiendo combinaciones inválidas) y autogenera el título con `buildSuggestedPropertyTitle` cuando el usuario no indica uno. El futuro webhook conversacional o `ai_action_proposals` (`create_property`) solo deberá invocar esta función para obtener un payload validado listo para `createOrganizationProperty`.
 - **Validación técnica:** `npx vitest run` (**22/22 tests en verde**, incluyendo 9 nuevos en `src/features/properties/intake.test.ts`), `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas standalone).
+
+---
+
+## Etapa B · Pantalla 2 — Contactos
+
+- **Estado:** Completada 100% (alcance estrictamente acotado a `src/features/contacts/**` y la actualización aprobada en `BRIEF.md`; **cero** cambios en `supabase/migrations/**`, `src/shared/auth/**`, `src/shared/storage/**`, `AppShell.tsx` ni en las otras 10 pantallas).
+- **Decisión explícita del Product Owner aplicada en `BRIEF.md`:**
+  - Eliminado por completo el panel derecho *"Últimos mensajes"* en `/contacts` (el Inbox vive exclusivamente en `/chat`), destinando todo el ancho al directorio de clientes en un layout limpio de 2 zonas y abriendo la ficha completa en una ventana modal dedicada.
+- **Archivos creados y modificados:**
+  - `BRIEF.md` *(actualizadas únicamente las líneas de Contactos y Estructura Desktop)*
+  - `src/features/contacts/intake.ts` *(nuevo)*
+  - `src/features/contacts/intake.test.ts` *(nuevo — 9 tests unitarios)*
+  - `src/features/contacts/domain.ts`
+  - `src/features/contacts/schema.ts`
+  - `src/features/contacts/repository.ts`
+  - `src/features/contacts/actions.ts`
+  - `src/features/contacts/components/ContactsWorkspace.tsx`
+  - `src/features/contacts/components/ContactDetailModal.tsx` *(nuevo)*
+  - `src/features/contacts/components/ContactFormModal.tsx`
+  - `src/features/contacts/components/ContactsClientView.tsx`
+- **Requerimientos implementados (RF-01 a RF-04 + RNF):**
+  - **RF-01 · Layout limpio de 2 zonas:** Sub-barra lateral compacta en escritorio (`xl+`) con filtros de `Operación` (`Todos`, `Compradas`, `En venta`, `Alquiladas`, `En alquiler`) y `Rol` (`Todos`, `Leads`, `Propietarios`, `Inquilinos`, `Compradores`, `Proveedores`), ambos con **contadores reales en vivo (`tabular-nums`)** y botón `Limpiar filtros` en 1 clic; en móvil/tablet (`<xl`), chips horizontales desplazables con contadores reales. Área principal amplia con buscador instantáneo (`/`), filtro por agente, orden (`Más recientes`, `A – Z`, `Con próximo pago`) y grilla responsiva de tarjetas compactas (2–3 columnas en escritorio, 1 en móvil) que no se expanden inline.
+  - **RF-02 · Ventana emergente de Contacto (`ContactDetailModal.tsx`):** Al hacer clic en cualquier tarjeta abre `<Modal>` (cierre por `Esc` y backdrop) con avatar grande y carga rápida de foto (`avatar_storage_path` relativo + URL firmada vía `src/shared/storage/index.ts`), pestañas integradas *Ficha y pagos* / *Historial* (sin apilar modales), bloques *inset* de contacto directo con copia en 1 clic + `Toast` (`Teléfono`, `Correo`, `Llamar`, `WhatsApp`, `Instagram`), datos personales limpios (ocultando campos vacíos sin `"Edad s/d"` ni `"DNI s/d"`), último pago y próximo pago en `tabular-nums` con alerta sobria de vencido/próximo a vencer, propiedades y contratos vinculados con accesos directos a `/properties` y `/leases`, estado rápido y responsable con Optimistic UI en 0 ms, y barra de acciones (`Historial`, `Enviar mensaje` protegido por `chat:write`, `Más info / Editar` y `Eliminar` con `<ConfirmDialog>`).
+  - **RF-03 · Asistente guiado de 3 pasos (`ContactFormModal.tsx`):** Reemplazado el formulario de 14 campos simultáneos por 3 pasos claros en lenguaje 100% humano con acceso superior discreto *"¿Preferís dictárselo a Gest AI?"*: *Paso 1 — ¿Quién es?* (nombre, teléfono/WhatsApp con vinculación automática sin campo técnico `WhatsApp ID`, y píldoras grandes de roles con contador gramatical `"1 seleccionado"` / `"2 seleccionados"`), *Paso 2 — Operación y presupuesto* (categoría en píldoras, toggle `ARS | USD`, rango de presupuesto y responsable *"Sin asignar — lo gestiona el broker"*), y *Paso 3 — Datos adicionales* (correo, DNI, fecha de nacimiento, Instagram, etiquetas en chips interactivos, notas y estado). Permite **Crear ahora** desde el Paso 1 o Paso 2; en edición los 3 pasos actúan como pestañas libres en 1 clic.
+  - **RF-04 · Capa conversacional `src/features/contacts/intake.ts` + tests (`intake.test.ts`):**
+    - `contactIntakeDraftSchema`: borrador parcial compatible con `createContactSchema` que hereda la moneda por defecto de la organización, normaliza automáticamente teléfono → `whatsapp_id`, limpia handles de Instagram y deduplica etiquetas.
+    - `getMissingContactIntakeFields(draft)`: función pura que devuelve preguntas cortas en español natural en orden conversacional (pidiendo operación/presupuesto solo a `lead`/`buyer` y no a `owner`/`provider`) para completar fichas paso a paso desde WhatsApp o Gest AI.
+    - `normalizeContactIntakeToPayload(draft, orgDefaults)`: normalizador compartido ya consumido por `ContactFormModal.tsx` y listo para `ai_action_proposals` (`create_contact`) y futuros webhooks de WhatsApp.
+  - **RNF (Optimistic UI, Atajos, RBAC y Móvil PWA):** 0 ms optimista con rollback automático y `ToastProvider` en soft delete, cambio rápido de estado/responsable y previsualización inmediata al cambiar foto; `/` enfoca el buscador local y `Esc` cierra modales sin perder filtros ni búsqueda; RBAC estricto (`contacts:read` consulta grilla y detalle/historial sin controles de escritura; `Enviar mensaje` exige `chat:write`; Gest AI exige `ai:use`); layout PWA 375–430px sin scroll horizontal y `pb-24`.
+- **Validación técnica:** `npx vitest run` (**31/31 tests en verde**, incluyendo 9 nuevos en `src/features/contacts/intake.test.ts`), `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas standalone).

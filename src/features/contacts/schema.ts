@@ -1,12 +1,33 @@
 import { z } from "zod";
 
-const contactRoleEnum = z.enum([
+export const contactRoleEnum = z.enum([
   "lead",
   "tenant",
   "owner",
   "buyer",
   "provider",
   "other",
+]);
+
+export const contactCategoryTagEnum = z.enum([
+  "none",
+  "purchased",
+  "for_sale",
+  "rented",
+  "for_rent",
+]);
+
+export const contactStatusEnum = z.enum(["active", "inactive", "archived"]);
+
+export const contactSourceChannelEnum = z.enum([
+  "whatsapp",
+  "instagram",
+  "messenger",
+  "manual",
+  "portal",
+  "referral",
+  "telegram",
+  "sms",
 ]);
 
 const contactBaseSchema = z
@@ -16,38 +37,38 @@ const contactBaseSchema = z
       .trim()
       .min(2, "Ingresa el nombre completo del contacto.")
       .max(120, "El nombre es demasiado largo."),
-    email: z.string().trim().email("Correo inválido.").optional().or(z.literal("")),
+    email: z
+      .string()
+      .trim()
+      .email("Ingresa un correo electrónico válido.")
+      .optional()
+      .or(z.literal("")),
     phone: z.string().trim().max(40).optional().or(z.literal("")),
     whatsappId: z.string().trim().max(60).optional().or(z.literal("")),
     instagramHandle: z.string().trim().max(60).optional().or(z.literal("")),
     nationalId: z.string().trim().max(40).optional().or(z.literal("")),
     birthDate: z
       .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida (YYYY-MM-DD).")
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida (AAAA-MM-DD).")
       .optional()
       .or(z.literal("")),
     contactRoles: z
       .array(contactRoleEnum)
       .min(1, "Selecciona al menos un rol para el contacto."),
-    categoryTag: z
-      .enum(["none", "purchased", "for_sale", "rented", "for_rent"])
-      .default("none"),
-    status: z.enum(["active", "inactive", "archived"]).default("active"),
-    sourceChannel: z
-      .enum([
-        "whatsapp",
-        "instagram",
-        "messenger",
-        "manual",
-        "portal",
-        "referral",
-        "telegram",
-        "sms",
-      ])
-      .default("manual"),
+    categoryTag: contactCategoryTagEnum.default("none"),
+    status: contactStatusEnum.default("active"),
+    sourceChannel: contactSourceChannelEnum.default("manual"),
     assignedTo: z.string().uuid().nullable().optional().or(z.literal("")),
-    budgetMin: z.number().min(0).nullable().optional(),
-    budgetMax: z.number().min(0).nullable().optional(),
+    budgetMin: z
+      .number()
+      .min(0, "El presupuesto no puede ser negativo.")
+      .nullable()
+      .optional(),
+    budgetMax: z
+      .number()
+      .min(0, "El presupuesto no puede ser negativo.")
+      .nullable()
+      .optional(),
     currency: z.enum(["USD", "ARS"]).default("USD"),
     tags: z.array(z.string().trim().min(1).max(32)).default([]),
     notes: z.string().trim().max(2000).optional().or(z.literal("")),
@@ -69,9 +90,25 @@ export const updateContactSchema = contactBaseSchema.safeExtend({
   contactId: z.string().uuid("Identificador de contacto inválido."),
 });
 
+export const quickUpdateContactSchema = z
+  .object({
+    contactId: z.string().uuid("Identificador de contacto inválido."),
+    status: contactStatusEnum.optional(),
+    assignedTo: z
+      .string()
+      .uuid("Identificador de responsable inválido.")
+      .nullable()
+      .optional(),
+  })
+  .refine(
+    (value) => value.status !== undefined || value.assignedTo !== undefined,
+    { message: "Indica al menos un cambio para guardar." }
+  );
+
 export const contactIdSchema = z.object({
   contactId: z.string().uuid("Identificador de contacto inválido."),
 });
 
 export type CreateContactInput = z.infer<typeof createContactSchema>;
 export type UpdateContactInput = z.infer<typeof updateContactSchema>;
+export type QuickUpdateContactInput = z.infer<typeof quickUpdateContactSchema>;

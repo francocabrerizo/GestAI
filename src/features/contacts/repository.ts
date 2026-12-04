@@ -10,11 +10,16 @@ import {
   computeAgeFromBirthDate,
   normalizeContactRoles,
   type ContactHistoryData,
+  type ContactLinkedProperty,
   type ContactListItem,
   type ContactPaymentSnapshot,
-  type RecentContactMessage,
+  type ContactStatus,
 } from "./domain";
-import type { CreateContactInput, UpdateContactInput } from "./schema";
+import type {
+  CreateContactInput,
+  QuickUpdateContactInput,
+  UpdateContactInput,
+} from "./schema";
 
 const ALLOWED_AVATAR_MIMES = new Set([
   "image/jpeg",
@@ -102,7 +107,9 @@ export async function listOrganizationContacts(
       ? await supabase.from("users").select("id, full_name").in("id", agentIds)
       : { data: [] };
 
-  const agentMap = new Map((usersRes.data ?? []).map((u) => [u.id, u.full_name]));
+  const agentMap = new Map(
+    (usersRes.data ?? []).map((u) => [u.id, u.full_name])
+  );
 
   const lastPaidByContact = new Map<string, ContactPaymentSnapshot>();
   const nextDueByContact = new Map<string, ContactPaymentSnapshot>();
@@ -167,7 +174,9 @@ export async function listOrganizationContacts(
       : "active") as ContactListItem["status"],
     sourceChannel: c.source_channel,
     assignedTo: c.assigned_to,
-    assignedAgentName: c.assigned_to ? (agentMap.get(c.assigned_to) ?? null) : null,
+    assignedAgentName: c.assigned_to
+      ? (agentMap.get(c.assigned_to) ?? null)
+      : null,
     budgetMin: c.budget_min !== null ? Number(c.budget_min) : null,
     budgetMax: c.budget_max !== null ? Number(c.budget_max) : null,
     currency: normalizeCurrency(c.currency),
@@ -180,88 +189,132 @@ export async function listOrganizationContacts(
   }));
 }
 
-export async function listRecentContactMessages(
-  organizationId: string,
-  limit = 12
-): Promise<RecentContactMessage[]> {
-  const supabase = await createServerSupabaseClient();
-
-  const { data: conversations, error } = await supabase
-    .from("conversations")
-    .select(
-      "id, contact_id, channel, ai_mode, last_message_preview, last_message_at, unread_count"
-    )
-    .eq("organization_id", organizationId)
-    .order("last_message_at", { ascending: false, nullsFirst: false })
-    .limit(limit);
-
-  if (error || !conversations || conversations.length === 0) {
-    return [];
-  }
-
-  const contactIds = Array.from(new Set(conversations.map((c) => c.contact_id)));
-  const { data: contacts } = await supabase
-    .from("contacts")
-    .select("id, full_name")
-    .eq("organization_id", organizationId)
-    .in("id", contactIds);
-
-  const namesMap = new Map((contacts ?? []).map((c) => [c.id, c.full_name]));
-
-  return conversations.map((c) => ({
-    conversationId: c.id,
-    contactId: c.contact_id,
-    contactName: namesMap.get(c.contact_id) ?? "Contacto",
-    channel: c.channel,
-    aiMode: c.ai_mode,
-    preview: c.last_message_preview ?? "Conversación iniciada",
-    lastMessageAt: c.last_message_at,
-    unreadCount: c.unread_count,
-  }));
-}
-
 export async function getContactHistoryDetail(
   organizationId: string,
   contactId: string
 ): Promise<ContactHistoryData> {
   const supabase = await createServerSupabaseClient();
 
-  const [paymentsRes, dealsRes, contractsRes, eventsRes] = await Promise.all([
-    supabase
-      .from("financial_entries")
-      .select(
-        "id, entry_type, status, amount, currency, paid_at, due_date, description"
-      )
+  const [ownedPropsRes, paymentsRes, dealsRes, contractsRes, eventsRes] =
+    await Promise.all([
+      supabase
+        .from("properties")
+        .select("id, title, category, status, address_line, neighborhood")
+        .eq("organization_id", organizationId)
+        .eq("owner_contact_id", contactId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(10),
+      supabase
+        .from("financial_entries")
+        .select(
+          "id, entry_type, status, amount, currency, paid_at, due_date, description"
+        )
+        .eq("organization_id", organizationId)
+        .eq("contact_id", contactId)
+        .order("created_at", { ascending: false })
+        .limit(15),
+      supabase
+        .from("deals")
+        .select("id, title, stage, status, created_at")
+        .eq("organization_id", organizationId)
+        .eq("contact_id", contactId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(10),
+      supabase
+        .from("contracts")
+        .select(
+          "id, property_id, tenant_contact_id, owner_contact_id, status, monthly_rent, currency, start_date, end_date"
+        )
+        .eq("organization_id", organizationId)
+        .or(`tenant_contact_id.eq.${contactId},owner_contact_id.eq.${contactId}`)
+        .is("deleted_at", null)
+        .order("start_date", { ascending: false })
+        .limit(10),
+      supabase
+        .from("calendar_events")
+        .select("id, title, event_type, start_at, status")
+        .eq("organization_id", organizationId)
+        .eq("contact_id", contactId)
+        .order("start_at", { ascending: false })
+        .limit(10),
+    ]);
+
+  const ownedProperties = ownedPropsRes.data ?? [];
+  const contractsRows = contractsRes.data ?? [];
+
+  const propertyMap = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      category: string | null;
+      status: string;
+      address_line: string | null;
+      neighborhood: string | null;
+    }
+  >();
+
+  for (const prop of ownedProperties) {
+    propertyMap.set(prop.id, prop);
+  }
+
+  const missingPropertyIds = Array.from(
+    new Set(
+      contractsRows
+        .map((c) => c.property_id)
+        .filter((pid) => Boolean(pid) && !propertyMap.has(pid))
+    )
+  );
+
+  if (missingPropertyIds.length > 0) {
+    const { data: extraProps } = await supabase
+      .from("properties")
+      .select("id, title, category, status, address_line, neighborhood")
       .eq("organization_id", organizationId)
-      .eq("contact_id", contactId)
-      .order("created_at", { ascending: false })
-      .limit(15),
-    supabase
-      .from("deals")
-      .select("id, title, stage, status, created_at")
-      .eq("organization_id", organizationId)
-      .eq("contact_id", contactId)
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false })
-      .limit(10),
-    supabase
-      .from("contracts")
-      .select("id, status, monthly_rent, currency, start_date, end_date")
-      .eq("organization_id", organizationId)
-      .or(`tenant_contact_id.eq.${contactId},owner_contact_id.eq.${contactId}`)
-      .is("deleted_at", null)
-      .order("start_date", { ascending: false })
-      .limit(10),
-    supabase
-      .from("calendar_events")
-      .select("id, title, event_type, start_at, status")
-      .eq("organization_id", organizationId)
-      .eq("contact_id", contactId)
-      .order("start_at", { ascending: false })
-      .limit(10),
-  ]);
+      .in("id", missingPropertyIds)
+      .is("deleted_at", null);
+
+    for (const prop of extraProps ?? []) {
+      propertyMap.set(prop.id, prop);
+    }
+  }
+
+  const linkedProperties: ContactLinkedProperty[] = [];
+  const seenPropIds = new Set<string>();
+
+  for (const prop of ownedProperties) {
+    seenPropIds.add(prop.id);
+    linkedProperties.push({
+      id: prop.id,
+      title: prop.title,
+      category: prop.category ?? "for_sale",
+      status: prop.status,
+      addressLine: prop.address_line,
+      neighborhood: prop.neighborhood,
+      relation: "owner",
+    });
+  }
+
+  for (const contract of contractsRows) {
+    if (seenPropIds.has(contract.property_id)) continue;
+    const prop = propertyMap.get(contract.property_id);
+    if (!prop) continue;
+    seenPropIds.add(prop.id);
+    linkedProperties.push({
+      id: prop.id,
+      title: prop.title,
+      category: prop.category ?? "for_rent",
+      status: prop.status,
+      addressLine: prop.address_line,
+      neighborhood: prop.neighborhood,
+      relation: contract.tenant_contact_id === contactId ? "tenant" : "owner",
+    });
+  }
 
   return {
+    properties: linkedProperties,
     payments: (paymentsRes.data ?? []).map((p) => ({
       id: p.id,
       entryType: p.entry_type,
@@ -278,8 +331,11 @@ export async function getContactHistoryDetail(
       status: d.status,
       createdAt: d.created_at,
     })),
-    contracts: (contractsRes.data ?? []).map((c) => ({
+    contracts: contractsRows.map((c) => ({
       id: c.id,
+      propertyId: c.property_id,
+      propertyTitle: propertyMap.get(c.property_id)?.title ?? null,
+      relation: c.tenant_contact_id === contactId ? "tenant" : "owner",
       status: c.status,
       monthlyRent: Number(c.monthly_rent),
       currency: normalizeCurrency(c.currency),
@@ -407,6 +463,72 @@ export async function updateOrganizationContact(params: {
     },
     supabase
   );
+}
+
+export async function quickUpdateOrganizationContact(params: {
+  organizationId: string;
+  actorUserId: string;
+  input: QuickUpdateContactInput;
+}): Promise<{ status: ContactStatus; assignedTo: string | null }> {
+  const supabase = await createServerSupabaseClient();
+  const { contactId, status, assignedTo } = params.input;
+
+  const patch: {
+    status?: ContactStatus;
+    assigned_to?: string | null;
+  } = {};
+
+  if (status !== undefined) {
+    patch.status = status;
+  }
+  if (assignedTo !== undefined) {
+    patch.assigned_to = assignedTo;
+  }
+
+  const { data, error } = await supabase
+    .from("contacts")
+    .update(patch)
+    .eq("id", contactId)
+    .eq("organization_id", params.organizationId)
+    .is("deleted_at", null)
+    .select("id, full_name, status, assigned_to")
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      `No se pudo actualizar el contacto: ${error?.message ?? "no encontrado"}`
+    );
+  }
+
+  const normalizedStatus: ContactStatus =
+    data.status === "inactive" || data.status === "archived"
+      ? data.status
+      : "active";
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action:
+        status !== undefined
+          ? "contact.status_changed"
+          : "contact.agent_assigned",
+      entityType: "contact",
+      entityId: data.id,
+      metadata: {
+        full_name: data.full_name,
+        status: normalizedStatus,
+        assigned_to: data.assigned_to,
+      },
+    },
+    supabase
+  );
+
+  return {
+    status: normalizedStatus,
+    assignedTo: data.assigned_to,
+  };
 }
 
 export async function uploadContactAvatarAsset(params: {

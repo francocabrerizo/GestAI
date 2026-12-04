@@ -1,6 +1,6 @@
 # Progreso del Proyecto — Gest
 
-- **Fase actual:** **Gest v1 COMPLETADO + Hardening + Revisión QA + Rediseño UX/UI v2 Etapa A y Etapa B Pantalla 1 (`/properties`) 100% VERIFICADOS** (0 errores en `vitest`, `tsc`, `lint` y `build`)
+- **Fase actual:** **Gest v1 COMPLETADO + Hardening + Revisión QA + Rediseño UX/UI v2 Etapa A y Etapa B Pantallas 1–2 (`/properties`, `/contacts`) 100% VERIFICADOS** (0 errores en `vitest`, `tsc`, `lint` y `build`)
 - **Fases completadas:**
   - **Paso 0 — Bugfix `Date.now()` en Next.js 16.5:** Desactivados `cacheComponents` y `partialPrefetching` en `next.config.ts` para renderizado dinámico por sesión (`ƒ`) en el árbol `(crm)`. Verificado con `tsc` y `build` (0 errores).
   - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
@@ -55,6 +55,12 @@
     - Rediseño integral de `PropertyFormModal.tsx` a asistente guiado de 3 pasos con píldoras táctiles, steppers `− N +`, unidad dinámica `m²`/`sqft`, auto-sugerencia de título, opción discreta hacia Gest AI y lenguaje 100% humano.
     - Rediseño de `PropertiesClientView.tsx` + `PropertyLightbox.tsx`: sub-barra de categorías con contadores en vivo y `Limpiar filtros`, buscador instantáneo (`/`), filtros operativos y ordenamiento, tarjetas accionables con copia de ficha WhatsApp en 1 clic, panel lateral de 3 pestañas (*Resumen*, *Galería* con drag & drop múltiple + Lightbox `←`/`→`/`Esc`, *Finanzas* con pagos reales + `audit_logs`), Optimistic UI en 0ms con rollback y Toasts, RBAC estricto y ergonomía PWA móvil (`pb-24`).
     - Verificado con `npx vitest run` (22/22), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone).
+  - **Rediseño UX/UI v2 — Etapa B · Pantalla 2: Contactos (`/contacts`):**
+    - Aplicada decisión del PO en `BRIEF.md`: eliminado el panel derecho *"Últimos mensajes"* (Inbox exclusivo en `/chat`) para destinar todo el ancho a la grilla de clientes en un layout limpio de 2 zonas.
+    - Nueva capa compartida `src/features/contacts/intake.ts` (`contactIntakeDraftSchema`, `getMissingContactIntakeFields`, `normalizeContactIntakeToPayload`, `normalizePhoneToWhatsappId`, `cleanContactTags`, `normalizeInstagramHandle`) cubierta con 9 tests unitarios en `src/features/contacts/intake.test.ts`.
+    - Creado `ContactDetailModal.tsx` (ventana emergente con carga de foto, pestañas integradas *Ficha y pagos* / *Historial* sin apilar modales, copia en 1 clic con Toasts, propiedades y contratos vinculados, estado/responsable rápido en 0 ms optimista y RBAC estricto para `chat:write` y `contacts:write`).
+    - Rediseñado `ContactFormModal.tsx` a asistente guiado de 3 pasos con creación rápida desde Paso 1 o Paso 2, chips de etiquetas, normalización automática de WhatsApp sin campos técnicos y lenguaje 100% humano; rediseñado `ContactsClientView.tsx` con contadores en vivo (desktop y móvil), atajo `/`, orden por próximo pago, Optimistic UI en 0 ms y ergonomía PWA móvil (`pb-24`).
+    - Verificado con `npx vitest run` (31/31), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone).
 - **Migraciones aplicadas vía Supabase CLI:**
   - `20261203152000_gestai_v1_schema_rls.sql`
 - **Estado de simulaciones / pendientes (cero mock data — solo credenciales externas opcionales para activar integraciones de terceros):**
@@ -62,4 +68,4 @@
   - **LLM (Gest AI):** Cargar `LLM_API_KEY` (`LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) para habilitar el modelo conversacional completo sobre las 6 tools RLS (sin esta clave opera en modo local real sobre PostgreSQL).
   - **Cron VPS:** Configurar `CRON_SECRET` y tareas HTTP hacia `/api/cron/reminders-24h` y `/api/cron/tenant-surveys`.
   - **Web Push PWA:** Cargar `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
-- **Próximo paso:** Validación de **Mis propiedades (`/properties`)** en navegador por el Product Owner antes de avanzar a **Etapa B · Pantalla 2: Contactos (`/contacts`)**.
+- **Próximo paso:** Validación de **Contactos (`/contacts`)** en navegador por el Product Owner antes de avanzar a **Etapa B · Pantalla 3: Mi equipo (`/team`)**.

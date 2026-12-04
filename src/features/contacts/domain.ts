@@ -7,6 +7,15 @@ export type ContactCategoryFilter =
   | "rented"
   | "for_rent";
 
+export type ContactCategoryTag =
+  | "none"
+  | "purchased"
+  | "for_sale"
+  | "rented"
+  | "for_rent";
+
+export type ContactStatus = "active" | "inactive" | "archived";
+
 export const CONTACT_ROLE_LABELS: Record<ContactRole, string> = {
   lead: "Lead",
   tenant: "Inquilino",
@@ -24,11 +33,31 @@ export const CONTACT_CATEGORY_LABELS: Record<ContactCategoryFilter, string> = {
   for_rent: "En alquiler",
 };
 
-export const CONTACT_STATUS_LABELS: Record<string, string> = {
+export const CONTACT_CATEGORY_TAG_LABELS: Record<ContactCategoryTag, string> = {
+  none: "General",
+  for_rent: "En alquiler",
+  rented: "Alquiladas",
+  for_sale: "En venta",
+  purchased: "Compradas",
+};
+
+export const CONTACT_STATUS_LABELS: Record<ContactStatus, string> = {
   active: "Activo",
   inactive: "Inactivo",
   archived: "Archivado",
 };
+
+export function formatSelectedRolesCount(count: number): string {
+  if (count === 0) return "Elige al menos 1";
+  return count === 1 ? "1 seleccionado" : `${count} seleccionados`;
+}
+
+export function getContactInitials(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "CT";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+}
 
 export function normalizeContactRoles(roles: string[] | null): ContactRole[] {
   const valid = (roles ?? []).filter(
@@ -40,7 +69,7 @@ export function normalizeContactRoles(roles: string[] | null): ContactRole[] {
       r === "provider" ||
       r === "other"
   );
-  return valid.length > 0 ? valid : ["lead"];
+  return valid.length > 0 ? Array.from(new Set(valid)) : ["lead"];
 }
 
 export function computeAgeFromBirthDate(
@@ -80,8 +109,8 @@ export interface ContactListItem {
   age: number | null;
   avatarSignedUrl: string | null;
   contactRoles: ContactRole[];
-  categoryTag: "none" | "purchased" | "for_sale" | "rented" | "for_rent";
-  status: "active" | "inactive" | "archived";
+  categoryTag: ContactCategoryTag;
+  status: ContactStatus;
   sourceChannel: string;
   assignedTo: string | null;
   assignedAgentName: string | null;
@@ -96,18 +125,18 @@ export interface ContactListItem {
   createdAt: string;
 }
 
-export interface RecentContactMessage {
-  conversationId: string;
-  contactId: string;
-  contactName: string;
-  channel: string;
-  aiMode: string;
-  preview: string;
-  lastMessageAt: string | null;
-  unreadCount: number;
+export interface ContactLinkedProperty {
+  id: string;
+  title: string;
+  category: string;
+  status: string;
+  addressLine: string | null;
+  neighborhood: string | null;
+  relation: "owner" | "tenant";
 }
 
 export interface ContactHistoryData {
+  properties: ContactLinkedProperty[];
   payments: Array<{
     id: string;
     entryType: string;
@@ -126,6 +155,9 @@ export interface ContactHistoryData {
   }>;
   contracts: Array<{
     id: string;
+    propertyId: string;
+    propertyTitle: string | null;
+    relation: "tenant" | "owner";
     status: string;
     monthlyRent: number;
     currency: Currency;
