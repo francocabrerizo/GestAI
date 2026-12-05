@@ -7,9 +7,12 @@ import {
   type PropertyOperationType,
 } from "@/shared/db/types";
 import {
+  assertRelativeStoragePath,
+  createSignedUploadAssetUrl,
   deleteAsset,
   getSignedAssetUrl,
   uploadAsset,
+  type SignedUploadUrlResult,
 } from "@/shared/storage";
 import {
   normalizeAreaUnit,
@@ -683,11 +686,170 @@ export async function softDeleteOrganizationProperty(params: {
   );
 }
 
+export async function preparePropertyMediaUpload(params: {
+  organizationId: string;
+  propertyId: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+}): Promise<SignedUploadUrlResult> {
+  if (!ALLOWED_MEDIA_MIMES.has(params.mimeType)) {
+    throw new Error(
+      "Formato no admitido. Sube imágenes (JPG, PNG, WEBP, AVIF) o PDF."
+    );
+  }
+
+  if (params.fileSizeBytes <= 0 || params.fileSizeBytes > MAX_MEDIA_BYTES) {
+    throw new Error("El archivo supera el límite de 15 MB.");
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data: prop } = await supabase
+    .from("properties")
+    .select("id")
+    .eq("id", params.propertyId)
+    .eq("organization_id", params.organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!prop) {
+    throw new Error("Propiedad no encontrada en tu organización.");
+  }
+
+  return createSignedUploadAssetUrl({
+    organizationId: params.organizationId,
+    folder: `properties/${params.propertyId}`,
+    fileName: params.fileName,
+  });
+}
+
+export async function finalizePropertyMediaUpload(params: {
+  organizationId: string;
+  actorUserId: string;
+  propertyId: string;
+  storagePath: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  isCover?: boolean;
+}): Promise<PropertyMediaItem> {
+  if (!ALLOWED_MEDIA_MIMES.has(params.mimeType)) {
+    throw new Error(
+      "Formato no admitido. Sube imágenes (JPG, PNG, WEBP, AVIF) o PDF."
+    );
+  }
+
+  if (params.fileSizeBytes <= 0 || params.fileSizeBytes > MAX_MEDIA_BYTES) {
+    throw new Error("El archivo supera el límite de 15 MB.");
+  }
+
+  const relativePath = assertRelativeStoragePath(params.storagePath);
+  const expectedPrefix = `${params.organizationId.toLowerCase()}/properties/${params.propertyId.toLowerCase()}/`;
+  if (!relativePath.toLowerCase().startsWith(expectedPrefix)) {
+    throw new Error("La ruta del archivo no corresponde a esta propiedad.");
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data: prop } = await supabase
+    .from("properties")
+    .select("id")
+    .eq("id", params.propertyId)
+    .eq("organization_id", params.organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!prop) {
+    throw new Error("Propiedad no encontrada en tu organización.");
+  }
+
+  const [{ count: existingCount }, { count: existingImageCount }] =
+    await Promise.all([
+      supabase
+        .from("property_media")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", params.organizationId)
+        .eq("property_id", params.propertyId),
+      supabase
+        .from("property_media")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", params.organizationId)
+        .eq("property_id", params.propertyId)
+        .eq("media_type", "image"),
+    ]);
+
+  const mediaType =
+    params.mimeType === "application/pdf" ? "document" : "image";
+  const shouldBeCover =
+    mediaType === "image" &&
+    (Boolean(params.isCover) || (existingImageCount ?? 0) === 0);
+
+  if (shouldBeCover && (existingImageCount ?? 0) > 0) {
+    await supabase
+      .from("property_media")
+      .update({ is_cover: false })
+      .eq("organization_id", params.organizationId)
+      .eq("property_id", params.propertyId);
+  }
+
+  const { data: row, error } = await supabase
+    .from("property_media")
+    .insert({
+      organization_id: params.organizationId,
+      property_id: params.propertyId,
+      storage_path: relativePath,
+      media_type: mediaType,
+      mime_type: params.mimeType,
+      file_size_bytes: params.fileSizeBytes,
+      is_cover: shouldBeCover,
+      sort_order: existingCount ?? 0,
+      uploaded_by: params.actorUserId,
+    })
+    .select(
+      "id, storage_path, media_type, mime_type, is_cover, sort_order, created_at"
+    )
+    .single();
+
+  if (error || !row) {
+    await deleteAsset(relativePath).catch(() => {});
+    throw new Error(
+      `Archivo subido pero falló el registro en DB: ${error?.message ?? "error"}`
+    );
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: "property_media.uploaded",
+      entityType: "property_media",
+      entityId: row.id,
+      metadata: {
+        property_id: params.propertyId,
+        storage_path: row.storage_path,
+        media_type: row.media_type,
+      },
+    },
+    supabase
+  );
+
+  return {
+    id: row.id,
+    storagePath: row.storage_path,
+    signedUrl: await safeSignStoragePath(row.storage_path),
+    mediaType,
+    mimeType: row.mime_type,
+    isCover: row.is_cover,
+    sortOrder: row.sort_order,
+    createdAt: row.created_at,
+  };
+}
+
 export async function uploadPropertyMediaAsset(params: {
   organizationId: string;
   actorUserId: string;
   propertyId: string;
   file: File;
+  isCover?: boolean;
 }): Promise<PropertyMediaItem> {
   if (!ALLOWED_MEDIA_MIMES.has(params.file.type)) {
     throw new Error(
@@ -712,11 +874,20 @@ export async function uploadPropertyMediaAsset(params: {
     throw new Error("Propiedad no encontrada en tu organización.");
   }
 
-  const { count: existingCount } = await supabase
-    .from("property_media")
-    .select("id", { count: "exact", head: true })
-    .eq("organization_id", params.organizationId)
-    .eq("property_id", params.propertyId);
+  const [{ count: existingCount }, { count: existingImageCount }] =
+    await Promise.all([
+      supabase
+        .from("property_media")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", params.organizationId)
+        .eq("property_id", params.propertyId),
+      supabase
+        .from("property_media")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", params.organizationId)
+        .eq("property_id", params.propertyId)
+        .eq("media_type", "image"),
+    ]);
 
   const uploaded = await uploadAsset({
     organizationId: params.organizationId,
@@ -728,7 +899,17 @@ export async function uploadPropertyMediaAsset(params: {
 
   const mediaType =
     params.file.type === "application/pdf" ? "document" : "image";
-  const isFirstImage = mediaType === "image" && (existingCount ?? 0) === 0;
+  const shouldBeCover =
+    mediaType === "image" &&
+    (Boolean(params.isCover) || (existingImageCount ?? 0) === 0);
+
+  if (shouldBeCover && (existingImageCount ?? 0) > 0) {
+    await supabase
+      .from("property_media")
+      .update({ is_cover: false })
+      .eq("organization_id", params.organizationId)
+      .eq("property_id", params.propertyId);
+  }
 
   const { data: row, error } = await supabase
     .from("property_media")
@@ -739,11 +920,13 @@ export async function uploadPropertyMediaAsset(params: {
       media_type: mediaType,
       mime_type: params.file.type,
       file_size_bytes: params.file.size,
-      is_cover: isFirstImage,
+      is_cover: shouldBeCover,
       sort_order: existingCount ?? 0,
       uploaded_by: params.actorUserId,
     })
-    .select("id, storage_path, media_type, mime_type, is_cover, sort_order, created_at")
+    .select(
+      "id, storage_path, media_type, mime_type, is_cover, sort_order, created_at"
+    )
     .single();
 
   if (error || !row) {
@@ -774,7 +957,7 @@ export async function uploadPropertyMediaAsset(params: {
     id: row.id,
     storagePath: row.storage_path,
     signedUrl: await safeSignStoragePath(row.storage_path),
-    mediaType: mediaType,
+    mediaType,
     mimeType: row.mime_type,
     isCover: row.is_cover,
     sortOrder: row.sort_order,

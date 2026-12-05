@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -12,12 +12,16 @@ import {
   ChevronDown,
   ChevronUp,
   Home,
+  ImagePlus,
   Landmark,
   Map as MapIcon,
   Minus,
   Plus,
   Sparkles,
+  Star,
   Store,
+  UploadCloud,
+  X,
 } from "lucide-react";
 import type {
   AreaUnit,
@@ -28,8 +32,10 @@ import type {
 } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
+import { formatMoney } from "@/shared/lib/format";
 import { Button, InlineAlert, InsetTile, Modal, useToast } from "@/shared/ui";
 import { createPropertyAction, updatePropertyAction } from "../actions";
+import { uploadPropertyFileWithOptimization } from "../client-upload";
 import {
   formatAreaUnitLabel,
   PROPERTY_STATUS_LABELS,
@@ -42,7 +48,10 @@ import {
 } from "../domain";
 import {
   buildSuggestedPropertyTitle,
+  formatLocalizedMoneyInput,
   normalizePropertyIntakeToPayload,
+  parseLocalizedAreaInput,
+  parseLocalizedMoneyInput,
 } from "../intake";
 
 interface PropertyFormModalProps {
@@ -58,6 +67,13 @@ interface PropertyFormModalProps {
 
 type WizardStep = 1 | 2 | 3;
 
+interface QueuedPhoto {
+  id: string;
+  file: File;
+  previewUrl: string;
+  isCover: boolean;
+}
+
 const STEPS: Array<{ id: WizardStep; shortTitle: string; heading: string }> = [
   {
     id: 1,
@@ -71,8 +87,8 @@ const STEPS: Array<{ id: WizardStep; shortTitle: string; heading: string }> = [
   },
   {
     id: 3,
-    shortTitle: "Equipo y detalles",
-    heading: "Equipo, propietario y detalles",
+    shortTitle: "Fotos y detalles",
+    heading: "Fotos, equipo y detalles",
   },
 ];
 
@@ -99,6 +115,22 @@ const PROPERTY_TYPE_OPTIONS: Array<{
   { id: "land", label: "Terreno", icon: MapIcon },
 ];
 
+const ALLOWED_CREATE_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+]);
+
+let queuedPhotoSeq = 0;
+
+function formatFileSizeShort(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 function deriveInitialIntent(
   property: PropertyListItem | null
 ): PropertyOperationIntent {
@@ -106,13 +138,6 @@ function deriveInitialIntent(
   if (property.status === "purchased") return "purchased";
   if (property.operationType === "sale") return "sale";
   return "rent";
-}
-
-function toNullableNumber(raw: string): number | null {
-  const trimmed = raw.trim().replace(",", ".");
-  if (!trimmed) return null;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function CounterStepper({
@@ -130,11 +155,7 @@ function CounterStepper({
 
   function decrement() {
     if (disabled) return;
-    if (value === null || value <= 0) {
-      onChange(null);
-      return;
-    }
-    if (value === 1) {
+    if (value === null || value <= 1) {
       onChange(null);
       return;
     }
@@ -219,19 +240,14 @@ export function PropertyFormModal({
   const [title, setTitle] = useState(editingProperty?.title ?? "");
 
   // Paso 2
-  const [currency, setCurrency] = useState<Currency>(
-    editingProperty?.currency ?? defaultCurrency
+  const initialCurrency: Currency =
+    editingProperty?.currency ?? defaultCurrency;
+  const [currency, setCurrency] = useState<Currency>(initialCurrency);
+  const [price, setPrice] = useState(() =>
+    formatLocalizedMoneyInput(editingProperty?.price, initialCurrency)
   );
-  const [price, setPrice] = useState(
-    editingProperty?.price !== null && editingProperty?.price !== undefined
-      ? String(editingProperty.price)
-      : ""
-  );
-  const [expensesAmount, setExpensesAmount] = useState(
-    editingProperty?.expensesAmount !== null &&
-      editingProperty?.expensesAmount !== undefined
-      ? String(editingProperty.expensesAmount)
-      : ""
+  const [expensesAmount, setExpensesAmount] = useState(() =>
+    formatLocalizedMoneyInput(editingProperty?.expensesAmount, initialCurrency)
   );
   const [rooms, setRooms] = useState<number | null>(
     editingProperty?.rooms ?? null
@@ -258,7 +274,11 @@ export function PropertyFormModal({
     editingProperty?.areaUnit ?? (defaultRegion === "US" ? "sqft" : "m2")
   );
 
-  // Paso 3
+  // Paso 3 (fotos al crear + equipo + detalles)
+  const [queuedPhotos, setQueuedPhotos] = useState<QueuedPhoto[]>([]);
+  const queuedPhotosRef = useRef<QueuedPhoto[]>([]);
+  const [isDraggingPhotos, setIsDraggingPhotos] = useState(false);
+
   const [ownerContactId, setOwnerContactId] = useState(
     editingProperty?.ownerContactId ?? ""
   );
@@ -277,7 +297,20 @@ export function PropertyFormModal({
   const [code, setCode] = useState(editingProperty?.code ?? "");
 
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitStageLabel, setSubmitStageLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    queuedPhotosRef.current = queuedPhotos;
+  }, [queuedPhotos]);
+
+  useEffect(() => {
+    return () => {
+      for (const item of queuedPhotosRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -299,6 +332,13 @@ export function PropertyFormModal({
     city,
   });
 
+  const parsedPricePreview = parseLocalizedMoneyInput(price);
+  const hasInvalidPriceText =
+    price.trim().length > 0 && parsedPricePreview === null;
+  const parsedExpensesPreview = parseLocalizedMoneyInput(expensesAmount);
+  const hasInvalidExpensesText =
+    expensesAmount.trim().length > 0 && parsedExpensesPreview === null;
+
   const areaUnitLabel = formatAreaUnitLabel(areaUnit);
   const regionDisplay = country === "US" ? "Estados Unidos" : "Argentina";
 
@@ -308,11 +348,82 @@ export function PropertyFormModal({
       setStatus("purchased");
       return;
     }
-    const nextOp: PropertyOperationType = nextIntent === "rent" ? "rent" : "sale";
+    const nextOp: PropertyOperationType =
+      nextIntent === "rent" ? "rent" : "sale";
     const valid = VALID_STATUSES_BY_OPERATION[nextOp];
-    if (!valid.includes(status) || (nextIntent === "sale" && status === "purchased")) {
+    if (
+      !valid.includes(status) ||
+      (nextIntent === "sale" && status === "purchased")
+    ) {
       setStatus("available");
     }
+  }
+
+  function addPhotosToQueue(filesList: FileList | File[]) {
+    const incoming = Array.from(filesList);
+    if (incoming.length === 0) return;
+
+    const rejected: string[] = [];
+    const nextEntries: QueuedPhoto[] = [];
+
+    for (const file of incoming) {
+      if (!ALLOWED_CREATE_IMAGE_MIMES.has(file.type)) {
+        rejected.push(`${file.name} (solo JPG, PNG, WEBP o AVIF)`);
+        continue;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        rejected.push(`${file.name} (supera 15 MB)`);
+        continue;
+      }
+      queuedPhotoSeq += 1;
+      nextEntries.push({
+        id: `queued-photo-${queuedPhotoSeq}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        isCover: false,
+      });
+    }
+
+    if (rejected.length > 0) {
+      toast.error(
+        "Algunos archivos no se agregaron",
+        rejected.slice(0, 2).join(" · ")
+      );
+    }
+
+    if (nextEntries.length === 0) return;
+
+    setQueuedPhotos((prev) => {
+      const merged = [...prev, ...nextEntries].slice(0, 15);
+      if (!merged.some((item) => item.isCover) && merged.length > 0) {
+        merged[0] = { ...merged[0], isCover: true };
+      }
+      return merged;
+    });
+  }
+
+  function removeQueuedPhoto(photoId: string) {
+    setQueuedPhotos((prev) => {
+      const target = prev.find((p) => p.id === photoId);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      const remaining = prev.filter((p) => p.id !== photoId);
+      if (
+        target?.isCover &&
+        remaining.length > 0 &&
+        !remaining.some((p) => p.isCover)
+      ) {
+        remaining[0] = { ...remaining[0], isCover: true };
+      }
+      return remaining;
+    });
+  }
+
+  function markQueuedCover(photoId: string) {
+    setQueuedPhotos((prev) =>
+      prev.map((p) => ({ ...p, isCover: p.id === photoId }))
+    );
   }
 
   function validateStep(targetStep: WizardStep): string | null {
@@ -330,23 +441,19 @@ export function PropertyFormModal({
     }
 
     if (targetStep === 2) {
-      const parsedPrice = toNullableNumber(price);
-      if (price.trim() && (parsedPrice === null || parsedPrice < 0)) {
-        return "Ingresa un precio válido mayor o igual a 0.";
+      if (price.trim() && parseLocalizedMoneyInput(price) === null) {
+        return "Revisa el formato del precio (ej. 900.000 o 175.500).";
       }
-      const parsedExpenses = toNullableNumber(expensesAmount);
       if (
         expensesAmount.trim() &&
-        (parsedExpenses === null || parsedExpenses < 0)
+        parseLocalizedMoneyInput(expensesAmount) === null
       ) {
-        return "Ingresa un monto de expensas válido.";
+        return "Revisa el formato de las expensas (ej. 120.000).";
       }
-      const parsedTotal = toNullableNumber(totalArea);
-      if (totalArea.trim() && (parsedTotal === null || parsedTotal < 0)) {
+      if (totalArea.trim() && parseLocalizedAreaInput(totalArea) === null) {
         return "La superficie total debe ser un número válido.";
       }
-      const parsedCovered = toNullableNumber(coveredArea);
-      if (coveredArea.trim() && (parsedCovered === null || parsedCovered < 0)) {
+      if (coveredArea.trim() && parseLocalizedAreaInput(coveredArea) === null) {
         return "La superficie cubierta debe ser un número válido.";
       }
     }
@@ -366,8 +473,8 @@ export function PropertyFormModal({
     setStep(nextStep);
   }
 
-  function submitProperty() {
-    if (isPending) return;
+  async function submitProperty() {
+    if (isSubmitting) return;
     setError(null);
 
     const step1Error = validateStep(1);
@@ -400,14 +507,14 @@ export function PropertyFormModal({
           neighborhood: neighborhood.trim() || undefined,
           city: city.trim() || undefined,
           country,
-          price: toNullableNumber(price),
-          expensesAmount: toNullableNumber(expensesAmount),
+          price: parseLocalizedMoneyInput(price),
+          expensesAmount: parseLocalizedMoneyInput(expensesAmount),
           currency,
           rooms,
           bedrooms,
           bathrooms,
-          totalArea: toNullableNumber(totalArea),
-          coveredArea: toNullableNumber(coveredArea),
+          totalArea: parseLocalizedAreaInput(totalArea),
+          coveredArea: parseLocalizedAreaInput(coveredArea),
           areaUnit,
         },
         {
@@ -424,7 +531,10 @@ export function PropertyFormModal({
       return;
     }
 
-    startTransition(async () => {
+    setIsSubmitting(true);
+    setSubmitStageLabel(editingProperty ? "Guardando..." : "Creando...");
+
+    try {
       const result = editingProperty
         ? await updatePropertyAction({
             ...normalizedPayload,
@@ -437,20 +547,73 @@ export function PropertyFormModal({
         return;
       }
 
-      toast.success(
-        editingProperty
-          ? "Propiedad actualizada"
-          : "Propiedad agregada a tu cartera",
-        normalizedPayload.title
-      );
-      router.refresh();
-      const createdId =
+      const savedId =
         !editingProperty && result.data && "id" in result.data
           ? result.data.id
           : editingProperty?.id;
-      onSaved?.(createdId);
+
+      // Si estamos creando y hay fotos en cola, las subimos en el mismo flujo
+      if (!editingProperty && savedId && queuedPhotos.length > 0) {
+        const ordered = [
+          ...queuedPhotos.filter((p) => p.isCover),
+          ...queuedPhotos.filter((p) => !p.isCover),
+        ];
+
+        let uploadedCount = 0;
+        let failedCount = 0;
+
+        for (let i = 0; i < ordered.length; i += 1) {
+          const item = ordered[i];
+          setSubmitStageLabel(`Subiendo foto ${i + 1} de ${ordered.length}...`);
+
+          const uploadRes = await uploadPropertyFileWithOptimization({
+            propertyId: savedId,
+            file: item.file,
+            isCover: item.isCover,
+          });
+
+          if (uploadRes.ok) {
+            uploadedCount += 1;
+          } else {
+            failedCount += 1;
+          }
+        }
+
+        if (failedCount > 0) {
+          toast.info(
+            "Propiedad creada con avisos en fotos",
+            uploadedCount > 0
+              ? `Se cargaron ${uploadedCount} foto(s) y ${failedCount} falló. Puedes subir el resto desde Galería.`
+              : `La propiedad se guardó, pero ${failedCount} foto(s) no se pudieron subir. Reintenta desde Galería.`
+          );
+        } else {
+          toast.success(
+            "Propiedad agregada a tu cartera",
+            `${normalizedPayload.title} · ${uploadedCount} ${uploadedCount === 1 ? "foto cargada" : "fotos cargadas"}`
+          );
+        }
+      } else {
+        toast.success(
+          editingProperty
+            ? "Propiedad actualizada"
+            : "Propiedad agregada a tu cartera",
+          normalizedPayload.title
+        );
+      }
+
+      router.refresh();
+      onSaved?.(savedId);
       onClose();
-    });
+    } catch (unexpectedErr) {
+      setError(
+        unexpectedErr instanceof Error
+          ? unexpectedErr.message
+          : "Ocurrió un error al guardar la propiedad."
+      );
+    } finally {
+      setIsSubmitting(false);
+      setSubmitStageLabel(null);
+    }
   }
 
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -459,7 +622,7 @@ export function PropertyFormModal({
       goToStep(2);
       return;
     }
-    submitProperty();
+    void submitProperty();
   }
 
   return (
@@ -473,7 +636,7 @@ export function PropertyFormModal({
           : "Completa lo esencial en 3 pasos simples. Puedes editar todo después."
       }
       maxWidth="2xl"
-      preventClose={isPending}
+      preventClose={isSubmitting}
     >
       <form onSubmit={handleFormSubmit} className="space-y-5">
         {/* Opción superior discreta para dictársela a Gest AI */}
@@ -516,7 +679,7 @@ export function PropertyFormModal({
                   type="button"
                   role="tab"
                   aria-selected={isCurrent}
-                  disabled={!isClickable || isPending}
+                  disabled={!isClickable || isSubmitting}
                   onClick={() => goToStep(item.id)}
                   className={cn(
                     "group flex items-center gap-2 rounded-2xl border px-3 py-2.5 text-left transition-all duration-150",
@@ -549,7 +712,6 @@ export function PropertyFormModal({
             })}
           </div>
 
-          {/* Barra de progreso visual */}
           <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-track)]">
             <div
               className="h-full rounded-full bg-emerald-500 transition-all duration-200 dark:bg-emerald-400"
@@ -569,7 +731,6 @@ export function PropertyFormModal({
         {/* PASO 1 — ¿Qué propiedad es y dónde está? */}
         {step === 1 ? (
           <div className="animate-gest-fade-up space-y-5">
-            {/* Operación */}
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[var(--text-primary)]">
                 Operación
@@ -581,7 +742,7 @@ export function PropertyFormModal({
                     <button
                       key={pill.id}
                       type="button"
-                      disabled={isPending}
+                      disabled={isSubmitting}
                       onClick={() => handleSelectOperationIntent(pill.id)}
                       className={cn(
                         "flex flex-col items-start rounded-2xl border px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.98]",
@@ -607,7 +768,6 @@ export function PropertyFormModal({
               </div>
             </div>
 
-            {/* Tipo de inmueble */}
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[var(--text-primary)]">
                 Tipo de inmueble
@@ -620,7 +780,7 @@ export function PropertyFormModal({
                     <button
                       key={item.id}
                       type="button"
-                      disabled={isPending}
+                      disabled={isSubmitting}
                       onClick={() => setPropertyType(item.id)}
                       className={cn(
                         "flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
@@ -637,7 +797,7 @@ export function PropertyFormModal({
                 {propertyType === "other" ? (
                   <button
                     type="button"
-                    disabled={isPending}
+                    disabled={isSubmitting}
                     onClick={() => setPropertyType("other")}
                     className="flex items-center gap-2.5 rounded-2xl border border-emerald-500/60 bg-emerald-500/14 px-3.5 py-2.5 text-left text-xs font-semibold text-emerald-700 dark:border-emerald-400/55 dark:bg-emerald-400/14 dark:text-emerald-300"
                   >
@@ -650,7 +810,6 @@ export function PropertyFormModal({
               </div>
             </div>
 
-            {/* Dirección y Barrio */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label
@@ -664,7 +823,7 @@ export function PropertyFormModal({
                   type="text"
                   value={addressLine}
                   onChange={(e) => setAddressLine(e.target.value)}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                   placeholder="Ej. Av. del Libertador 4250"
                   className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
                 />
@@ -682,14 +841,13 @@ export function PropertyFormModal({
                   type="text"
                   value={neighborhood}
                   onChange={(e) => setNeighborhood(e.target.value)}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                   placeholder="Ej. Palermo, Recoleta, Brickell"
                   className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
                 />
               </div>
             </div>
 
-            {/* Enlace discreto para ciudad / país */}
             <div className="space-y-2.5">
               <button
                 type="button"
@@ -702,7 +860,9 @@ export function PropertyFormModal({
                   <ChevronDown className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {city.trim() ? `${city.trim()}, ${regionDisplay}` : regionDisplay}{" "}
+                  {city.trim()
+                    ? `${city.trim()}, ${regionDisplay}`
+                    : regionDisplay}{" "}
                   · Editar ciudad / país
                 </span>
               </button>
@@ -721,7 +881,7 @@ export function PropertyFormModal({
                       type="text"
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
-                      disabled={isPending}
+                      disabled={isSubmitting}
                       placeholder={country === "US" ? "Miami" : "Buenos Aires"}
                       className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                     />
@@ -741,7 +901,7 @@ export function PropertyFormModal({
                         setCountry(nextCountry);
                         setAreaUnit(nextCountry === "US" ? "sqft" : "m2");
                       }}
-                      disabled={isPending}
+                      disabled={isSubmitting}
                       className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
                     >
                       <option value="AR">Argentina</option>
@@ -752,7 +912,6 @@ export function PropertyFormModal({
               ) : null}
             </div>
 
-            {/* Título de publicación con auto-sugerencia */}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
@@ -775,7 +934,7 @@ export function PropertyFormModal({
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                disabled={isPending}
+                disabled={isSubmitting}
                 placeholder={suggestedTitle}
                 className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
               />
@@ -783,17 +942,15 @@ export function PropertyFormModal({
           </div>
         ) : null}
 
-        {/* PASO 2 — Precio y Comodidades */}
+        {/* PASO 2 — Precio y Comodidades (con parser LATAM/US + confirmación en vivo) */}
         {step === 2 ? (
           <div className="animate-gest-fade-up space-y-5">
-            {/* Moneda + Precio + Expensas */}
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[var(--text-primary)]">
                   Valor comercial
                 </p>
 
-                {/* Selector segmentado táctil USD / ARS */}
                 <div
                   role="radiogroup"
                   aria-label="Moneda"
@@ -807,7 +964,7 @@ export function PropertyFormModal({
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        disabled={isPending}
+                        disabled={isSubmitting}
                         onClick={() => setCurrency(curr)}
                         className={cn(
                           "rounded-full px-3.5 py-1 font-mono text-xs font-semibold transition-all duration-150",
@@ -840,19 +997,43 @@ export function PropertyFormModal({
                     </span>
                     <input
                       id="prop-price"
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      step="0.01"
-                      min="0"
+                      autoComplete="off"
                       value={price}
                       onChange={(e) => setPrice(e.target.value)}
-                      disabled={isPending}
+                      onBlur={() => {
+                        const parsed = parseLocalizedMoneyInput(price);
+                        if (parsed !== null) {
+                          setPrice(formatLocalizedMoneyInput(parsed, currency));
+                        }
+                      }}
+                      disabled={isSubmitting}
                       placeholder={
-                        operationType === "rent" ? "1200" : "185000"
+                        currency === "ARS" ? "900.000" : "185.000"
                       }
-                      className="h-12 w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-inset)] pl-14 pr-4 font-mono text-base font-semibold tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500 focus:outline-none"
+                      className={cn(
+                        "h-12 w-full rounded-2xl border bg-[var(--bg-inset)] pl-14 pr-4 font-mono text-base font-semibold tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:outline-none",
+                        hasInvalidPriceText
+                          ? "border-amber-500/60 focus:border-amber-500"
+                          : "border-[var(--border-strong)] focus:border-emerald-500"
+                      )}
                     />
                   </div>
+                  {parsedPricePreview !== null ? (
+                    <p className="font-mono text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                      Se guardará: {formatMoney(parsedPricePreview, currency)}
+                    </p>
+                  ) : hasInvalidPriceText ? (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      Formato no reconocido. Ejemplo: 900.000 o 175.500
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Puedes escribir 900.000, 175.500 o dejar vacío para
+                      &ldquo;Consultar&rdquo;.
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -869,17 +1050,40 @@ export function PropertyFormModal({
                     </span>
                     <input
                       id="prop-expenses"
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      step="0.01"
-                      min="0"
+                      autoComplete="off"
                       value={expensesAmount}
                       onChange={(e) => setExpensesAmount(e.target.value)}
-                      disabled={isPending}
-                      placeholder="120000"
-                      className="h-12 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-14 pr-4 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
+                      onBlur={() => {
+                        const parsed = parseLocalizedMoneyInput(expensesAmount);
+                        if (parsed !== null) {
+                          setExpensesAmount(
+                            formatLocalizedMoneyInput(parsed, currency)
+                          );
+                        }
+                      }}
+                      disabled={isSubmitting}
+                      placeholder={
+                        currency === "ARS" ? "175.500" : "250"
+                      }
+                      className={cn(
+                        "h-12 w-full rounded-2xl border bg-[var(--bg-inset)] pl-14 pr-4 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:outline-none",
+                        hasInvalidExpensesText
+                          ? "border-amber-500/60 focus:border-amber-500"
+                          : "border-[var(--border-subtle)] focus:border-emerald-500/60"
+                      )}
                     />
                   </div>
+                  {parsedExpensesPreview !== null ? (
+                    <p className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                      Expensas: {formatMoney(parsedExpensesPreview, currency)}
+                    </p>
+                  ) : hasInvalidExpensesText ? (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      Revisa el monto de expensas (ej. 120.000).
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -897,19 +1101,19 @@ export function PropertyFormModal({
                   label="Ambientes"
                   value={rooms}
                   onChange={setRooms}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                 />
                 <CounterStepper
                   label="Dormitorios"
                   value={bedrooms}
                   onChange={setBedrooms}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                 />
                 <CounterStepper
                   label="Baños"
                   value={bathrooms}
                   onChange={setBathrooms}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                 />
               </div>
             </div>
@@ -942,7 +1146,7 @@ export function PropertyFormModal({
                         type="button"
                         role="radio"
                         aria-checked={active}
-                        disabled={isPending}
+                        disabled={isSubmitting}
                         onClick={() => setAreaUnit(u.id)}
                         className={cn(
                           "rounded-full px-3 py-1 font-mono text-xs font-semibold transition-all duration-150",
@@ -968,13 +1172,11 @@ export function PropertyFormModal({
                   </label>
                   <input
                     id="prop-total-area"
-                    type="number"
+                    type="text"
                     inputMode="decimal"
-                    step="0.01"
-                    min="0"
                     value={totalArea}
                     onChange={(e) => setTotalArea(e.target.value)}
-                    disabled={isPending}
+                    disabled={isSubmitting}
                     placeholder={areaUnit === "sqft" ? "1150" : "85"}
                     className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                   />
@@ -989,13 +1191,11 @@ export function PropertyFormModal({
                   </label>
                   <input
                     id="prop-covered-area"
-                    type="number"
+                    type="text"
                     inputMode="decimal"
-                    step="0.01"
-                    min="0"
                     value={coveredArea}
                     onChange={(e) => setCoveredArea(e.target.value)}
-                    disabled={isPending}
+                    disabled={isSubmitting}
                     placeholder={areaUnit === "sqft" ? "980" : "76"}
                     className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                   />
@@ -1005,14 +1205,128 @@ export function PropertyFormModal({
           </div>
         ) : null}
 
-        {/* PASO 3 — Equipo, Propietario y Detalles */}
+        {/* PASO 3 — Fotos (en creación), Equipo, Propietario y Detalles */}
         {step === 3 ? (
           <div className="animate-gest-fade-up space-y-5">
+            {/* Subida múltiple de fotos integrada al crear */}
             {!isEditing ? (
-              <p className="text-xs text-[var(--text-secondary)]">
-                Todos los campos de este paso son opcionales. Puedes guardar
-                ahora o completar lo que tengas a mano.
-              </p>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">
+                    Fotos de la propiedad{" "}
+                    <span className="font-normal text-[var(--text-muted)]">
+                      (opcional · hasta 15 MB por foto)
+                    </span>
+                  </p>
+                  {queuedPhotos.length > 0 ? (
+                    <span className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {queuedPhotos.length}{" "}
+                      {queuedPhotos.length === 1 ? "lista" : "listas"}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingPhotos(true);
+                  }}
+                  onDragLeave={() => setIsDraggingPhotos(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingPhotos(false);
+                    if (!isSubmitting && e.dataTransfer.files.length > 0) {
+                      addPhotosToQueue(e.dataTransfer.files);
+                    }
+                  }}
+                  className={cn(
+                    "flex flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-4 text-center transition-all duration-150",
+                    isDraggingPhotos
+                      ? "border-emerald-500 bg-emerald-500/10"
+                      : "border-[var(--border-strong)] bg-[var(--bg-inset)] hover:border-emerald-500/50"
+                  )}
+                >
+                  <UploadCloud className="h-5 w-5 text-emerald-500" />
+                  <p className="mt-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    Arrastra tus fotos aquí o selecciónalas desde tu dispositivo
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    JPG, PNG, WEBP · Se optimizan automáticamente antes de subir
+                  </p>
+                  <label className="mt-2.5 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-emerald-500 active:scale-[0.97] dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300">
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    Elegir fotos
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp,image/avif"
+                      disabled={isSubmitting}
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          addPhotosToQueue(e.target.files);
+                        }
+                        e.target.value = "";
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+
+                {queuedPhotos.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    {queuedPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className="group relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)]"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={photo.previewUrl}
+                          alt={photo.file.name}
+                          className="h-24 w-full object-cover"
+                        />
+
+                        {photo.isCover ? (
+                          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-[#090A0A]">
+                            <Star className="h-2.5 w-2.5 fill-current" />
+                            Portada
+                          </span>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => removeQueuedPhoto(photo.id)}
+                          aria-label={`Quitar ${photo.file.name}`}
+                          className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white transition-colors hover:bg-red-600"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+
+                        <div className="flex items-center justify-between gap-1 px-2 py-1.5 text-[10px]">
+                          <button
+                            type="button"
+                            disabled={isSubmitting || photo.isCover}
+                            onClick={() => markQueuedCover(photo.id)}
+                            className={cn(
+                              "inline-flex items-center gap-1 font-semibold",
+                              photo.isCover
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            )}
+                          >
+                            <Star className="h-2.5 w-2.5" />
+                            {photo.isCover ? "Portada" : "Usar portada"}
+                          </button>
+                          <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                            {formatFileSizeShort(photo.file.size)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             ) : null}
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1027,7 +1341,7 @@ export function PropertyFormModal({
                   id="prop-owner"
                   value={ownerContactId}
                   onChange={(e) => setOwnerContactId(e.target.value)}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                   className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
                 >
                   <option value="">Sin propietario vinculado por ahora</option>
@@ -1051,7 +1365,7 @@ export function PropertyFormModal({
                   id="prop-agent"
                   value={assignedAgentId}
                   onChange={(e) => setAssignedAgentId(e.target.value)}
-                  disabled={isPending}
+                  disabled={isSubmitting}
                   className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 text-sm text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
                 >
                   <option value="">
@@ -1066,7 +1380,6 @@ export function PropertyFormModal({
               </div>
             </div>
 
-            {/* Estado actual en píldoras táctiles */}
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[var(--text-primary)]">
                 Estado actual
@@ -1078,7 +1391,7 @@ export function PropertyFormModal({
                     <button
                       key={statusOption}
                       type="button"
-                      disabled={isPending}
+                      disabled={isSubmitting}
                       onClick={() => setStatus(statusOption)}
                       className={cn(
                         "rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97]",
@@ -1094,7 +1407,6 @@ export function PropertyFormModal({
               </div>
             </div>
 
-            {/* Descripción */}
             <div className="space-y-1.5">
               <label
                 htmlFor="prop-description"
@@ -1110,13 +1422,12 @@ export function PropertyFormModal({
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                disabled={isPending}
+                disabled={isSubmitting}
                 placeholder="Luminosidad, balcón, cochera, amenities, condiciones de ingreso..."
                 className="w-full resize-none rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
 
-            {/* Código interno opcional */}
             <div className="space-y-1.5 sm:max-w-xs">
               <label
                 htmlFor="prop-code"
@@ -1130,7 +1441,7 @@ export function PropertyFormModal({
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                disabled={isPending}
+                disabled={isSubmitting}
                 placeholder="Ej. PAL-204"
                 className="h-10 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 font-mono text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
               />
@@ -1144,7 +1455,7 @@ export function PropertyFormModal({
             {step > 1 && !isEditing ? (
               <Button
                 variant="secondary"
-                disabled={isPending}
+                disabled={isSubmitting}
                 onClick={() => goToStep((step - 1) as WizardStep)}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -1153,7 +1464,7 @@ export function PropertyFormModal({
             ) : (
               <Button
                 variant="ghost"
-                disabled={isPending}
+                disabled={isSubmitting}
                 onClick={onClose}
               >
                 Cancelar
@@ -1166,8 +1477,8 @@ export function PropertyFormModal({
               <Button
                 type="submit"
                 variant="primary"
-                isPending={isPending}
-                pendingLabel="Guardando..."
+                isPending={isSubmitting}
+                pendingLabel={submitStageLabel ?? "Guardando..."}
               >
                 <Check className="h-3.5 w-3.5" />
                 Guardar cambios
@@ -1176,7 +1487,7 @@ export function PropertyFormModal({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={isPending}
+                disabled={isSubmitting}
               >
                 Siguiente
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1186,18 +1497,18 @@ export function PropertyFormModal({
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={isPending}
+                  disabled={isSubmitting}
                   onClick={() => goToStep(3)}
                 >
-                  Siguiente (opcional)
+                  Siguiente (fotos y detalles)
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
                 <Button
                   type="button"
                   variant="primary"
-                  isPending={isPending}
-                  pendingLabel="Creando..."
-                  onClick={submitProperty}
+                  isPending={isSubmitting}
+                  pendingLabel={submitStageLabel ?? "Creando..."}
+                  onClick={() => void submitProperty()}
                 >
                   <Check className="h-3.5 w-3.5" />
                   Crear ahora
@@ -1207,11 +1518,13 @@ export function PropertyFormModal({
               <Button
                 type="submit"
                 variant="primary"
-                isPending={isPending}
-                pendingLabel="Creando..."
+                isPending={isSubmitting}
+                pendingLabel={submitStageLabel ?? "Creando..."}
               >
                 <Check className="h-3.5 w-3.5" />
-                Crear propiedad
+                {queuedPhotos.length > 0
+                  ? `Crear con ${queuedPhotos.length} ${queuedPhotos.length === 1 ? "foto" : "fotos"}`
+                  : "Crear propiedad"}
               </Button>
             )}
           </div>

@@ -1,14 +1,63 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSuggestedPropertyTitle,
+  coerceExternalDraftRecord,
+  formatLocalizedMoneyInput,
   formatPropertyCommercialShareText,
   getMissingPropertyIntakeFields,
   normalizePropertyIntakeToPayload,
+  parseLocalizedMoneyInput,
+  propertyIntakeDraftSchema,
 } from "./intake";
 import { createPropertySchema } from "./schema";
 
-describe("properties intake — defaults & normalization", () => {
-  it("aplica defaults de organización AR (m2, ARS) y genera título automático", () => {
+describe("properties intake — localized money parser (AR / LATAM / US / WhatsApp)", () => {
+  it("parsea correctamente montos con punto de miles sin truncar decimales", () => {
+    expect(parseLocalizedMoneyInput("900.000")).toBe(900000);
+    expect(parseLocalizedMoneyInput("175.500")).toBe(175500);
+    expect(parseLocalizedMoneyInput("1.250.000")).toBe(1250000);
+    expect(parseLocalizedMoneyInput("1.250.000,50")).toBe(1250000.5);
+  });
+
+  it("parsea correctamente montos con formato US y números sin separadores", () => {
+    expect(parseLocalizedMoneyInput("900,000")).toBe(900000);
+    expect(parseLocalizedMoneyInput("1,250,000.50")).toBe(1250000.5);
+    expect(parseLocalizedMoneyInput("540000")).toBe(540000);
+    expect(parseLocalizedMoneyInput("175.50")).toBe(175.5);
+    expect(parseLocalizedMoneyInput("175,50")).toBe(175.5);
+    expect(parseLocalizedMoneyInput(900000)).toBe(900000);
+  });
+
+  it("parsea expresiones de WhatsApp con prefijos de moneda y abreviaturas", () => {
+    expect(parseLocalizedMoneyInput("ARS $ 900.000")).toBe(900000);
+    expect(parseLocalizedMoneyInput("USD 185.000")).toBe(185000);
+    expect(parseLocalizedMoneyInput("850 mil")).toBe(850000);
+    expect(parseLocalizedMoneyInput("175,5 mil")).toBe(175500);
+    expect(parseLocalizedMoneyInput("850k")).toBe(850000);
+    expect(parseLocalizedMoneyInput("1,5 millones")).toBe(1500000);
+  });
+
+  it("devuelve null ante cadenas vacías, negativas o no numéricas", () => {
+    expect(parseLocalizedMoneyInput("")).toBeNull();
+    expect(parseLocalizedMoneyInput("   ")).toBeNull();
+    expect(parseLocalizedMoneyInput("-500")).toBeNull();
+    expect(parseLocalizedMoneyInput("a consultar")).toBeNull();
+  });
+
+  it("mantiene round-trip exacto con formatLocalizedMoneyInput", () => {
+    const arsStr = formatLocalizedMoneyInput(900000, "ARS");
+    expect(parseLocalizedMoneyInput(arsStr)).toBe(900000);
+
+    const usdStr = formatLocalizedMoneyInput(185500, "USD");
+    expect(parseLocalizedMoneyInput(usdStr)).toBe(185500);
+
+    const centsStr = formatLocalizedMoneyInput(1250000.5, "ARS");
+    expect(parseLocalizedMoneyInput(centsStr)).toBe(1250000.5);
+  });
+});
+
+describe("properties intake — defaults, aliases & normalization (UI + n8n)", () => {
+  it("aplica defaults de organización AR (m2, ARS), parsea precios formateados y genera título", () => {
     const payload = normalizePropertyIntakeToPayload(
       {
         operationIntent: "rent",
@@ -16,7 +65,8 @@ describe("properties intake — defaults & normalization", () => {
         neighborhood: "Palermo",
         addressLine: "Gorriti 4820",
         rooms: 3,
-        price: 850000,
+        price: "900.000",
+        expensesAmount: "175.500",
       },
       { country: "AR", currency: "ARS", city: "CABA" }
     );
@@ -25,9 +75,50 @@ describe("properties intake — defaults & normalization", () => {
     expect(payload.currency).toBe("ARS");
     expect(payload.areaUnit).toBe("m2");
     expect(payload.city).toBe("CABA");
+    expect(payload.price).toBe(900000);
+    expect(payload.expensesAmount).toBe(175500);
     expect(payload.operationType).toBe("rent");
     expect(payload.status).toBe("available");
     expect(payload.title).toBe("Departamento 3 amb · Palermo");
+    expect(createPropertySchema.safeParse(payload).success).toBe(true);
+  });
+
+  it("normaliza payload snake_case y alias en español provenientes de n8n / WhatsApp", () => {
+    const draft = coerceExternalDraftRecord({
+      operation_intent: "Alquiler",
+      property_type: "Depto",
+      address_line: "Av. Santa Fe 3200",
+      neighborhood: "Palermo",
+      price: "850 mil",
+      expenses_amount: "120.000",
+      currency: "pesos",
+      rooms: "3",
+      total_area: "78,5 m2",
+      media: [
+        {
+          url: "https://cdn.example.com/foto1.jpg",
+          mime_type: "image/jpeg",
+          is_cover: true,
+        },
+      ],
+    });
+
+    const parsedDraft = propertyIntakeDraftSchema.parse(draft);
+    expect(parsedDraft.media?.length).toBe(1);
+    expect(parsedDraft.media?.[0]?.isCover).toBe(true);
+
+    const payload = normalizePropertyIntakeToPayload(draft, {
+      country: "AR",
+      currency: "USD",
+    });
+
+    expect(payload.operationType).toBe("rent");
+    expect(payload.propertyType).toBe("apartment");
+    expect(payload.currency).toBe("ARS");
+    expect(payload.price).toBe(850000);
+    expect(payload.expensesAmount).toBe(120000);
+    expect(payload.rooms).toBe(3);
+    expect(payload.totalArea).toBe(78.5);
     expect(createPropertySchema.safeParse(payload).success).toBe(true);
   });
 
@@ -38,7 +129,7 @@ describe("properties intake — defaults & normalization", () => {
         operationIntent: "sale",
         propertyType: "apartment",
         neighborhood: "Brickell",
-        price: 540000,
+        price: "540,000",
         totalArea: 1180,
       },
       { country: "US", currency: "USD", city: "Miami" }
@@ -47,6 +138,7 @@ describe("properties intake — defaults & normalization", () => {
     expect(payload.country).toBe("US");
     expect(payload.currency).toBe("USD");
     expect(payload.areaUnit).toBe("sqft");
+    expect(payload.price).toBe(540000);
     expect(payload.title).toBe("Brickell Bayfront Condo");
     expect(payload.operationType).toBe("sale");
     expect(payload.status).toBe("available");
@@ -129,7 +221,7 @@ describe("properties intake — missing fields for conversational flow", () => {
     }
   });
 
-  it("reduce preguntas conforme el usuario responde y devuelve [] al completar", () => {
+  it("reconoce precios formateados como texto y devuelve [] al completar", () => {
     const partial = getMissingPropertyIntakeFields({
       operationIntent: "rent",
       propertyType: "apartment",
@@ -140,7 +232,7 @@ describe("properties intake — missing fields for conversational flow", () => {
       operationIntent: "rent",
       propertyType: "apartment",
       neighborhood: "Belgrano",
-      price: 1200,
+      price: "900.000",
     });
     expect(complete).toEqual([]);
   });

@@ -7,6 +7,7 @@ import {
   PERMISSIONS,
 } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
+import type { SignedUploadUrlResult } from "@/shared/storage";
 import type {
   PropertyDetailData,
   PropertyListItem,
@@ -15,7 +16,9 @@ import type {
 import {
   createOrganizationProperty,
   deletePropertyMediaAsset,
+  finalizePropertyMediaUpload,
   getPropertyPanelDetail,
+  preparePropertyMediaUpload,
   quickUpdateOrganizationProperty,
   setPropertyCoverAsset,
   softDeleteOrganizationProperty,
@@ -24,11 +27,15 @@ import {
 } from "./repository";
 import {
   createPropertySchema,
+  finalizePropertyMediaUploadSchema,
+  preparePropertyMediaUploadSchema,
   propertyIdSchema,
   propertyMediaIdSchema,
   quickUpdatePropertySchema,
   updatePropertySchema,
   type CreatePropertyInput,
+  type FinalizePropertyMediaUploadInput,
+  type PreparePropertyMediaUploadInput,
   type QuickUpdatePropertyInput,
   type UpdatePropertyInput,
 } from "./schema";
@@ -207,6 +214,81 @@ export async function getPropertyDetailAction(
   }
 }
 
+export async function preparePropertyMediaUploadAction(
+  input: PreparePropertyMediaUploadInput
+): Promise<PropertyActionResult<SignedUploadUrlResult>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.PROPERTIES_WRITE);
+
+  const parsed = preparePropertyMediaUploadSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error:
+        parsed.error.issues[0]?.message ??
+        "El archivo no cumple los requisitos permitidos.",
+    };
+  }
+
+  try {
+    const signed = await preparePropertyMediaUpload({
+      organizationId: ctx.organization.id,
+      propertyId: parsed.data.propertyId,
+      fileName: parsed.data.fileName,
+      mimeType: parsed.data.mimeType,
+      fileSizeBytes: parsed.data.fileSizeBytes,
+    });
+    return { ok: true, data: signed };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo iniciar la subida del archivo.",
+    };
+  }
+}
+
+export async function finalizePropertyMediaUploadAction(
+  input: FinalizePropertyMediaUploadInput
+): Promise<PropertyActionResult<PropertyMediaItem>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.PROPERTIES_WRITE);
+
+  const parsed = finalizePropertyMediaUploadSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error:
+        parsed.error.issues[0]?.message ??
+        "Datos inválidos al registrar el archivo.",
+    };
+  }
+
+  try {
+    const media = await finalizePropertyMediaUpload({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      propertyId: parsed.data.propertyId,
+      storagePath: parsed.data.storagePath,
+      mimeType: parsed.data.mimeType,
+      fileSizeBytes: parsed.data.fileSizeBytes,
+      isCover: parsed.data.isCover,
+    });
+    revalidatePath("/properties");
+    return { ok: true, data: media };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo registrar el archivo en la galería.",
+    };
+  }
+}
+
 export async function uploadPropertyMediaAction(
   formData: FormData
 ): Promise<PropertyActionResult<PropertyMediaItem>> {
@@ -215,6 +297,7 @@ export async function uploadPropertyMediaAction(
 
   const propertyId = String(formData.get("propertyId") ?? "");
   const file = formData.get("file");
+  const isCover = String(formData.get("isCover") ?? "") === "true";
 
   const parsed = propertyIdSchema.safeParse({ propertyId });
   if (!parsed.success) {
@@ -231,6 +314,7 @@ export async function uploadPropertyMediaAction(
       actorUserId: ctx.user.id,
       propertyId: parsed.data.propertyId,
       file,
+      isCover,
     });
     revalidatePath("/properties");
     return { ok: true, data: media };

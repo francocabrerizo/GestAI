@@ -374,3 +374,33 @@ Documento acumulativo de trazabilidad técnica, archivos modificados, seguridad 
     - `normalizeContactIntakeToPayload(draft, orgDefaults)`: normalizador compartido ya consumido por `ContactFormModal.tsx` y listo para `ai_action_proposals` (`create_contact`) y futuros webhooks de WhatsApp.
   - **RNF (Optimistic UI, Atajos, RBAC y Móvil PWA):** 0 ms optimista con rollback automático y `ToastProvider` en soft delete, cambio rápido de estado/responsable y previsualización inmediata al cambiar foto; `/` enfoca el buscador local y `Esc` cierra modales sin perder filtros ni búsqueda; RBAC estricto (`contacts:read` consulta grilla y detalle/historial sin controles de escritura; `Enviar mensaje` exige `chat:write`; Gest AI exige `ai:use`); layout PWA 375–430px sin scroll horizontal y `pb-24`.
 - **Validación técnica:** `npx vitest run` (**31/31 tests en verde**, incluyendo 9 nuevos en `src/features/contacts/intake.test.ts`), `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 23/23 rutas standalone).
+
+---
+
+## Refinamiento Mis Propiedades (`/properties`) + Integración n8n WhatsApp
+
+- **Estado:** Completada 100% (alcance acotado estrictamente a `src/features/properties/**`, `src/shared/storage/index.ts`, `next.config.ts`, `src/app/api/integrations/n8n/properties/route.ts`, `src/proxy.ts`, `src/shared/auth/middleware.ts`, `.env.example` y `docs/N8N_PROPERTY_INTAKE.md`; **cero** cambios en otras pantallas ni en migraciones SQL aplicadas).
+- **Archivos creados y modificados:**
+  - `src/features/properties/components/PropertyDetailModal.tsx` *(nuevo)*
+  - `src/features/properties/client-upload.ts` *(nuevo)*
+  - `src/features/properties/components/PropertiesClientView.tsx`
+  - `src/features/properties/components/PropertyFormModal.tsx`
+  - `src/features/properties/intake.ts` & `src/features/properties/intake.test.ts` *(15 tests unitarios)*
+  - `src/features/properties/schema.ts`, `src/features/properties/repository.ts`, `src/features/properties/actions.ts`
+  - `src/shared/storage/index.ts` *(agregado `createSignedUploadAssetUrl` manteniendo `storage_path` relativo)*
+  - `next.config.ts` *(`experimental.serverActions.bodySizeLimit: "15mb"`)*
+  - `src/app/api/integrations/n8n/properties/route.ts` *(nuevo endpoint `POST /api/integrations/n8n/properties`)*
+  - `src/proxy.ts` & `src/shared/auth/middleware.ts` *(exclusión de `/api/integrations/*`)*
+  - `.env.example` *(`N8N_WEBHOOK_SECRET=`)*
+  - `docs/N8N_PROPERTY_INTAKE.md` *(nuevo contrato JSON completo + ejemplos `curl`)*
+- **5 correcciones en `/properties`:**
+  1. **Ventana Modal dedicada (`PropertyDetailModal.tsx`):** Eliminado el panel derecho fijo para destinar todo el ancho a una grilla cómoda de 2–3 columnas en escritorio (1 en móvil). Al hacer clic en la tarjeta o en `Gestionar` abre la ventana en `Resumen`; al tocar `Historial` o `$` abre directamente en `Finanzas`, conservando todas las acciones, optimismo en 0 ms, Lightbox y cierre en cascada por `Esc`.
+  2. **Parser de precios LATAM/US (`parseLocalizedMoneyInput`):** Resuelto el bug `900.000 -> 900` y `175.500 -> 175,50`. Soporta `"900.000"`, `"175.500"`, `"1.250.000,50"`, `"900,000"`, `"540000"`, `"175.50"`, `"850 mil"` y `"1,5 millones"`. En `PropertyFormModal.tsx` los campos de Precio y Expensas usan texto controlado (`inputMode="decimal"`) con confirmación visual en vivo del monto exacto que se guardará (`Se guardará: ARS $900.000`).
+  3. **Fotos integradas al crear + fin del límite de >1 MB:** Agregada carga múltiple con drag & drop, vista previa, selección de portada y borrado previo directamente en el Paso 3 del asistente de alta (si alguna foto falla, informa claramente sin perder la propiedad creada). Resuelto el límite de 1 MB con triple defensa: `serverActions.bodySizeLimit: "15mb"` en `next.config.ts`, optimización automática client-side con `<canvas>` (WebP/JPEG máx. 1920px para fotos `>1.2 MB`) y subida directa por **Signed Upload URL** encapsulada en `src/shared/storage/index.ts` (con fallback automático y `storage_path` relativo validado por prefijo multi-tenant).
+  4. **Etiqueta de botón actualizada:** Cambiado exactamente `"Alta con Gest AI"` por `"Gestionar propiedades con Gest AI"`.
+  5. **Eliminación de advertencia `1 Issue` en `/properties`:** Envueltas todas las invocaciones a Server Actions en `try/catch` evitando rechazos no manejados (como excesos de tamaño o red) y eliminado el fetch automático en `useEffect` al montar (ahora el detalle se carga bajo demanda al abrir `PropertyDetailModal`).
+- **Endpoint servidor-a-servidor para WhatsApp vía n8n (`POST /api/integrations/n8n/properties`):**
+  - Autenticación por `Authorization: Bearer <N8N_WEBHOOK_SECRET>` o `x-n8n-secret` con `crypto.timingSafeEqual` (responde `503` si no está configurada).
+  - Resolución multi-tenant por `actor_phone` o `actor_email` (+ `organization_id` obligatorio si el usuario pertenece a varias organizaciones) validando membresía activa y permiso **`properties:write`** (`403` si no posee permiso), con filtrado explícito por `organization_id` en el 100% de las consultas `service_role`.
+  - Dos modos: `mode: "validate"` (devuelve `ready`, `missing_fields`, `next_question` y `normalized_preview`) y `mode: "publish"` (idempotente vía `external_request_id` en `webhook_events` con `provider = 'generic'`, subida de fotos desde base64 o HTTPS con protección SSRF vía `src/shared/storage/index.ts`, trazabilidad en `audit_logs` con `actor_type = 'ai_agent'` y respuesta con `property_id`, `title`, `summary_whatsapp` y `photos_uploaded`).
+- **Validación técnica:** `npx vitest run` (**37/37 tests en verde**, incluyendo 15 en `src/features/properties/intake.test.ts`), `npx tsc --noEmit` (**0 errores**), `npm run lint` (**0 errores**), `npm run build` (**0 errores**, 24/24 rutas standalone incluyendo `/api/integrations/n8n/properties`).

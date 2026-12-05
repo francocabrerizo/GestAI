@@ -15,6 +15,22 @@ export interface UploadAssetResult {
   contentType: string;
 }
 
+export interface SignedUploadUrlInput {
+  organizationId: string;
+  folder: string;
+  fileName: string;
+  upsert?: boolean;
+}
+
+export interface SignedUploadUrlResult {
+  /** Ruta relativa agnóstica de proveedor (sin dominio ni URL completa). */
+  storagePath: string;
+  /** URL firmada temporal para subida directa desde el cliente. */
+  signedUrl: string;
+  /** Token emitido por el proveedor para autenticar la subida. */
+  token: string;
+}
+
 export interface SignedAssetUrlOptions {
   expiresInSeconds?: number;
   downloadFileName?: string;
@@ -22,6 +38,9 @@ export interface SignedAssetUrlOptions {
 
 export interface StorageProvider {
   uploadAsset(input: UploadAssetInput): Promise<UploadAssetResult>;
+  createSignedUploadUrl(
+    input: SignedUploadUrlInput
+  ): Promise<SignedUploadUrlResult>;
   getSignedAssetUrl(
     storagePath: string,
     options?: SignedAssetUrlOptions
@@ -109,6 +128,35 @@ class SupabaseStorageAdapter implements StorageProvider {
     };
   }
 
+  async createSignedUploadUrl(
+    input: SignedUploadUrlInput
+  ): Promise<SignedUploadUrlResult> {
+    const supabase = createAdminSupabaseClient();
+    const storagePath = buildRelativeStoragePath(
+      input.organizationId,
+      input.folder,
+      input.fileName
+    );
+
+    const { data, error } = await supabase.storage
+      .from(this.bucketName)
+      .createSignedUploadUrl(storagePath, {
+        upsert: input.upsert ?? false,
+      });
+
+    if (error || !data?.signedUrl || !data?.token) {
+      throw new Error(
+        `Error al generar URL firmada de carga: ${error?.message ?? "respuesta vacía"}`
+      );
+    }
+
+    return {
+      storagePath,
+      signedUrl: data.signedUrl,
+      token: data.token,
+    };
+  }
+
   async getSignedAssetUrl(
     storagePath: string,
     options?: SignedAssetUrlOptions
@@ -150,6 +198,12 @@ const activeStorageProvider: StorageProvider = new SupabaseStorageAdapter();
 
 export function uploadAsset(input: UploadAssetInput): Promise<UploadAssetResult> {
   return activeStorageProvider.uploadAsset(input);
+}
+
+export function createSignedUploadAssetUrl(
+  input: SignedUploadUrlInput
+): Promise<SignedUploadUrlResult> {
+  return activeStorageProvider.createSignedUploadUrl(input);
 }
 
 export function getSignedAssetUrl(

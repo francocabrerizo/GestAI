@@ -8,27 +8,18 @@ import {
   useState,
   useTransition,
 } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowUpRight,
   Bath,
   BedDouble,
   Building2,
   Camera,
   Check,
-  Clock,
   Copy,
   DollarSign,
-  ExternalLink,
-  FileText,
   History,
-  ImagePlus,
-  Loader2,
   MapPin,
-  Maximize2,
   MessageCircle,
-  Pencil,
   Phone,
   Plus,
   RotateCcw,
@@ -36,11 +27,6 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
-  Star,
-  Trash2,
-  UploadCloud,
-  User,
-  Wallet,
   X,
 } from "lucide-react";
 import type {
@@ -51,20 +37,15 @@ import type {
 } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
-import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
 import {
-  Badge,
   Button,
   ConfirmDialog,
   EmptyState,
-  InlineAlert,
-  InsetTile,
   PageHeader,
   SafeImage,
   SurfaceCard,
   useToast,
-  type BadgeVariant,
 } from "@/shared/ui";
 import {
   deletePropertyMediaAction,
@@ -72,16 +53,14 @@ import {
   quickUpdatePropertyAction,
   setPropertyCoverAction,
   softDeletePropertyAction,
-  uploadPropertyMediaAction,
 } from "../actions";
+import { uploadPropertyFileWithOptimization } from "../client-upload";
 import {
   derivePropertyCategory,
   formatAreaShort,
-  formatAreaWithConversion,
   PROPERTY_CATEGORY_LABELS,
   PROPERTY_STATUS_LABELS,
   PROPERTY_TYPE_LABELS,
-  VALID_STATUSES_BY_OPERATION,
   type PropertyDetailData,
   type PropertyFormOptions,
   type PropertyListItem,
@@ -89,6 +68,10 @@ import {
   type PropertyTypeValue,
 } from "../domain";
 import { formatPropertyCommercialShareText } from "../intake";
+import {
+  PropertyDetailModal,
+  type PropertyDetailTab,
+} from "./PropertyDetailModal";
 import { PropertyFormModal } from "./PropertyFormModal";
 import { PropertyLightbox } from "./PropertyLightbox";
 
@@ -103,7 +86,6 @@ interface PropertiesClientViewProps {
   organizationTimezone: string;
 }
 
-type PanelTab = "summary" | "gallery" | "finance";
 type SortOption = "newest" | "price_asc" | "price_desc";
 
 type OptimisticPropertyPatch = Partial<
@@ -126,39 +108,6 @@ const CATEGORIES: Array<{ id: "all" | PropertyCategory; label: string }> = [
   { id: "rented", label: "Alquiladas" },
   { id: "for_rent", label: "En alquiler" },
 ];
-
-const PAYMENT_STATUS_LABELS: Record<string, string> = {
-  paid: "Pagado",
-  pending: "Pendiente",
-  overdue: "Vencido",
-  canceled: "Anulado",
-};
-
-const PAYMENT_STATUS_VARIANT: Record<string, BadgeVariant> = {
-  paid: "emerald",
-  pending: "amber",
-  overdue: "danger",
-  canceled: "neutral",
-};
-
-const PAYMENT_ENTRY_LABELS: Record<string, string> = {
-  rent_income: "Cobro de alquiler",
-  owner_settlement: "Liquidación a propietario",
-  commission_income: "Comisión",
-  maintenance_expense: "Gasto de mantenimiento",
-  deposit: "Depósito",
-  other: "Movimiento",
-};
-
-const STATUS_BADGE_VARIANT: Record<PropertyStatus, BadgeVariant> = {
-  available: "emerald",
-  reserved: "amber",
-  rented: "solid",
-  sold: "neutral",
-  purchased: "neutral",
-  maintenance: "amber",
-  inactive: "neutral",
-};
 
 function sanitizeWhatsAppHref(phone: string | null | undefined): string | null {
   if (!phone) return null;
@@ -188,7 +137,7 @@ export function PropertiesClientView({
   const toast = useToast();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Filtros y orden (RF-01 & RF-02)
+  // Filtros y orden
   const [categoryFilter, setCategoryFilter] = useState<
     "all" | PropertyCategory
   >("all");
@@ -200,7 +149,7 @@ export function PropertiesClientView({
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
 
-  // Estado optimista 0ms (RNF)
+  // Estado optimista 0ms
   const [optimisticPatches, setOptimisticPatches] = useState<
     Record<string, OptimisticPropertyPatch>
   >({});
@@ -208,14 +157,14 @@ export function PropertiesClientView({
     Record<string, true>
   >({});
 
-  // Selección y panel lateral de 3 pestañas (RF-04)
+  // Ventana modal dedicada de propiedad (reemplaza panel fijo derecho)
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(
-    properties[0]?.id ?? null
+    null
   );
-  const [panelTab, setPanelTab] = useState<PanelTab>("summary");
-  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [detailModalTab, setDetailModalTab] =
+    useState<PropertyDetailTab>("summary");
 
-  // Detalle bajo demanda (galería, contrato, pagos y actividad)
+  // Caché de detalle bajo demanda (galería, contrato, pagos y actividad)
   const [detailCache, setDetailCache] = useState<
     Record<string, PropertyDetailData>
   >({});
@@ -236,12 +185,11 @@ export function PropertiesClientView({
     useState<PropertyMediaItem | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
-  // Carga múltiple de archivos (drag & drop + selector)
+  // Subida múltiple de archivos
   const [uploadProgress, setUploadProgress] = useState<{
     current: number;
     total: number;
   } | null>(null);
-  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [, startMutationTransition] = useTransition();
 
@@ -255,7 +203,7 @@ export function PropertiesClientView({
       });
   }, [properties, optimisticPatches, optimisticDeletedIds]);
 
-  // Contadores en vivo por categoría (RF-01)
+  // Contadores en vivo por categoría
   const categoryCounts = useMemo(() => {
     const counts: Record<"all" | PropertyCategory, number> = {
       all: visibleProperties.length,
@@ -278,7 +226,7 @@ export function PropertiesClientView({
     agentFilter !== "all" ||
     sortBy !== "newest";
 
-  // Filtrado y ordenamiento en tiempo real (RF-02)
+  // Filtrado y ordenamiento en tiempo real
   const filteredProperties = useMemo(() => {
     const q = search.trim().toLowerCase();
 
@@ -355,17 +303,10 @@ export function PropertiesClientView({
     selectedProperty && detailErrorState?.propertyId === selectedProperty.id
       ? detailErrorState.message
       : null;
-  const isLoadingActiveDetail =
-    Boolean(selectedProperty) && loadingDetailId === selectedProperty?.id;
 
   const galleryImages = useMemo(
     () =>
       (activeDetail?.media ?? []).filter((item) => item.mediaType === "image"),
-    [activeDetail]
-  );
-  const galleryDocuments = useMemo(
-    () =>
-      (activeDetail?.media ?? []).filter((item) => item.mediaType !== "image"),
     [activeDetail]
   );
 
@@ -375,31 +316,10 @@ export function PropertiesClientView({
       prev?.propertyId === propertyId ? null : prev
     );
 
-    const result = await getPropertyDetailAction(propertyId);
-    setLoadingDetailId((curr) => (curr === propertyId ? null : curr));
+    try {
+      const result = await getPropertyDetailAction(propertyId);
+      setLoadingDetailId((curr) => (curr === propertyId ? null : curr));
 
-    if (!result.ok || !result.data) {
-      setDetailErrorState({
-        propertyId,
-        message: result.error ?? "No se pudo cargar la información.",
-      });
-      return;
-    }
-
-    const detailPayload = result.data;
-    setDetailCache((prev) => ({ ...prev, [propertyId]: detailPayload }));
-  }, []);
-
-  // Carga automática del detalle cuando cambia la propiedad seleccionada (sin setState síncrono)
-  useEffect(() => {
-    if (!selectedPropertyId) return;
-    if (detailCache[selectedPropertyId]) return;
-
-    let cancelled = false;
-    const propertyId = selectedPropertyId;
-
-    void getPropertyDetailAction(propertyId).then((result) => {
-      if (cancelled) return;
       if (!result.ok || !result.data) {
         setDetailErrorState({
           propertyId,
@@ -407,20 +327,27 @@ export function PropertiesClientView({
         });
         return;
       }
-      const payload = result.data;
-      setDetailCache((prev) => ({ ...prev, [propertyId]: payload }));
-    });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedPropertyId, detailCache]);
+      const detailPayload = result.data;
+      setDetailCache((prev) => ({ ...prev, [propertyId]: detailPayload }));
+    } catch (error) {
+      setLoadingDetailId((curr) => (curr === propertyId ? null : curr));
+      setDetailErrorState({
+        propertyId,
+        message:
+          error instanceof Error
+            ? error.message
+            : "No se pudo cargar el detalle de la propiedad.",
+      });
+    }
+  }, []);
 
-  // Atajos de teclado (RNF): `/` enfoca buscador; `Esc` cierra en orden Lightbox -> Modal -> Panel lateral
+  // Atajo `/` para enfocar el buscador local (sin tocar AppShell)
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const hasOpenOverlay =
         lightboxIndex !== null ||
+        selectedPropertyId !== null ||
         formOpen ||
         deleteTarget !== null ||
         deleteMediaTarget !== null;
@@ -437,32 +364,17 @@ export function PropertiesClientView({
         event.stopImmediatePropagation();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-        return;
-      }
-
-      if (event.key === "Escape" && !hasOpenOverlay) {
-        if (mobilePanelOpen) {
-          event.preventDefault();
-          setMobilePanelOpen(false);
-          return;
-        }
-        if (selectedPropertyId !== null) {
-          event.preventDefault();
-          setSelectedPropertyId(null);
-        }
       }
     }
 
-    // Fase de captura para priorizar el buscador local de Propiedades frente al atajo global.
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [
     lightboxIndex,
+    selectedPropertyId,
     formOpen,
     deleteTarget,
     deleteMediaTarget,
-    mobilePanelOpen,
-    selectedPropertyId,
   ]);
 
   function clearAllFilters() {
@@ -474,17 +386,14 @@ export function PropertiesClientView({
     setSortBy("newest");
   }
 
-  function handleSelectProperty(
+  function handleOpenProperty(
     propertyId: string,
-    targetTab?: PanelTab,
-    openSheetOnMobile = true
+    targetTab: PropertyDetailTab = "summary"
   ) {
+    setDetailModalTab(targetTab);
     setSelectedPropertyId(propertyId);
-    if (targetTab) {
-      setPanelTab(targetTab);
-    }
-    if (openSheetOnMobile) {
-      setMobilePanelOpen(true);
+    if (!detailCache[propertyId]) {
+      void fetchPropertyDetail(propertyId);
     }
   }
 
@@ -531,12 +440,23 @@ export function PropertiesClientView({
     }));
 
     startMutationTransition(async () => {
-      const res = await quickUpdatePropertyAction({
-        propertyId: property.id,
-        status: nextStatus,
-      });
+      try {
+        const res = await quickUpdatePropertyAction({
+          propertyId: property.id,
+          status: nextStatus,
+        });
 
-      if (!res.ok) {
+        if (!res.ok) {
+          throw new Error(res.error ?? "Intenta nuevamente.");
+        }
+
+        toast.success(
+          "Estado actualizado",
+          `${property.title} ahora figura como ${PROPERTY_STATUS_LABELS[nextStatus]}.`
+        );
+        void fetchPropertyDetail(property.id);
+        router.refresh();
+      } catch (error) {
         setOptimisticPatches((prev) => {
           const next = { ...prev };
           if (prevPatch) {
@@ -548,17 +468,9 @@ export function PropertiesClientView({
         });
         toast.error(
           "No se pudo cambiar el estado",
-          res.error ?? "Intenta nuevamente."
+          error instanceof Error ? error.message : "Intenta nuevamente."
         );
-        return;
       }
-
-      toast.success(
-        "Estado actualizado",
-        `${property.title} ahora figura como ${PROPERTY_STATUS_LABELS[nextStatus]}.`
-      );
-      void fetchPropertyDetail(property.id);
-      router.refresh();
     });
   }
 
@@ -587,12 +499,25 @@ export function PropertiesClientView({
     }));
 
     startMutationTransition(async () => {
-      const res = await quickUpdatePropertyAction({
-        propertyId: property.id,
-        assignedAgentId: normalizedAgentId,
-      });
+      try {
+        const res = await quickUpdatePropertyAction({
+          propertyId: property.id,
+          assignedAgentId: normalizedAgentId,
+        });
 
-      if (!res.ok) {
+        if (!res.ok) {
+          throw new Error(res.error ?? "Intenta nuevamente.");
+        }
+
+        toast.success(
+          "Responsable actualizado",
+          agentName
+            ? `Asignada a ${agentName}.`
+            : "Quedó sin agente asignado (gestión del broker)."
+        );
+        void fetchPropertyDetail(property.id);
+        router.refresh();
+      } catch (error) {
         setOptimisticPatches((prev) => {
           const next = { ...prev };
           if (prevPatch) {
@@ -604,23 +529,13 @@ export function PropertiesClientView({
         });
         toast.error(
           "No se pudo actualizar el responsable",
-          res.error ?? "Intenta nuevamente."
+          error instanceof Error ? error.message : "Intenta nuevamente."
         );
-        return;
       }
-
-      toast.success(
-        "Responsable actualizado",
-        agentName
-          ? `Asignada a ${agentName}.`
-          : "Quedó sin agente asignado (gestión del broker)."
-      );
-      void fetchPropertyDetail(property.id);
-      router.refresh();
     });
   }
 
-  // Carga múltiple de fotos y PDFs (drag & drop + selector)
+  // Carga múltiple de fotos y PDFs con optimización >1.2 MB y Signed Upload URL
   async function uploadFiles(filesList: FileList | File[]) {
     if (!selectedProperty || !canWrite || uploadProgress) return;
 
@@ -641,11 +556,11 @@ export function PropertiesClientView({
         const file = files[idx];
         setUploadProgress({ current: idx + 1, total: files.length });
 
-        const formData = new FormData();
-        formData.append("propertyId", propertyId);
-        formData.append("file", file);
+        const res = await uploadPropertyFileWithOptimization({
+          propertyId,
+          file,
+        });
 
-        const res = await uploadPropertyMediaAction(formData);
         if (!res.ok || !res.data) {
           if (!firstError) {
             firstError = res.error ?? `No se pudo subir ${file.name}.`;
@@ -698,25 +613,13 @@ export function PropertiesClientView({
       } else if (firstError) {
         toast.error("No se pudieron subir los archivos", firstError);
       }
+    } catch (error) {
+      toast.error(
+        "No se pudieron subir los archivos",
+        error instanceof Error ? error.message : "Intenta nuevamente."
+      );
     } finally {
       setUploadProgress(null);
-    }
-  }
-
-  function handleFileInputChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const files = event.target.files;
-    if (files && files.length > 0) {
-      void uploadFiles(files);
-    }
-    event.target.value = "";
-  }
-
-  function handleDropFiles(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setIsDraggingFiles(false);
-    if (!canWrite || uploadProgress) return;
-    if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
-      void uploadFiles(event.dataTransfer.files);
     }
   }
 
@@ -730,7 +633,6 @@ export function PropertiesClientView({
 
     const prevPatch = optimisticPatches[propertyId];
 
-    // 0ms en galería y en tarjeta
     setDetailCache((prev) => {
       const existing = prev[propertyId];
       if (!existing) return prev;
@@ -757,8 +659,16 @@ export function PropertiesClientView({
     setLightboxIndex((curr) => (curr !== null ? 0 : null));
 
     startMutationTransition(async () => {
-      const res = await setPropertyCoverAction({ propertyId, mediaId });
-      if (!res.ok) {
+      try {
+        const res = await setPropertyCoverAction({ propertyId, mediaId });
+        if (!res.ok) {
+          throw new Error(res.error ?? "Intenta nuevamente.");
+        }
+
+        toast.success("Portada actualizada");
+        void fetchPropertyDetail(propertyId);
+        router.refresh();
+      } catch (error) {
         if (prevDetail) {
           setDetailCache((prev) => ({ ...prev, [propertyId]: prevDetail }));
         }
@@ -773,14 +683,9 @@ export function PropertiesClientView({
         });
         toast.error(
           "No se pudo cambiar la portada",
-          res.error ?? "Intenta nuevamente."
+          error instanceof Error ? error.message : "Intenta nuevamente."
         );
-        return;
       }
-
-      toast.success("Portada actualizada");
-      void fetchPropertyDetail(propertyId);
-      router.refresh();
     });
   }
 
@@ -835,12 +740,20 @@ export function PropertiesClientView({
     }
 
     startMutationTransition(async () => {
-      const res = await deletePropertyMediaAction({
-        propertyId,
-        mediaId: target.id,
-      });
+      try {
+        const res = await deletePropertyMediaAction({
+          propertyId,
+          mediaId: target.id,
+        });
 
-      if (!res.ok) {
+        if (!res.ok) {
+          throw new Error(res.error ?? "Intenta nuevamente.");
+        }
+
+        toast.success("Archivo eliminado");
+        void fetchPropertyDetail(propertyId);
+        router.refresh();
+      } catch (error) {
         if (prevDetail) {
           setDetailCache((prev) => ({ ...prev, [propertyId]: prevDetail }));
         }
@@ -855,14 +768,9 @@ export function PropertiesClientView({
         });
         toast.error(
           "No se pudo eliminar el archivo",
-          res.error ?? "Intenta nuevamente."
+          error instanceof Error ? error.message : "Intenta nuevamente."
         );
-        return;
       }
-
-      toast.success("Archivo eliminado");
-      void fetchPropertyDetail(propertyId);
-      router.refresh();
     });
   }
 
@@ -871,854 +779,34 @@ export function PropertiesClientView({
     if (!canWrite || !deleteTarget) return;
 
     const target = deleteTarget;
-    const prevSelectedId = selectedPropertyId;
 
-    // 0ms: cerramos diálogo y ocultamos propiedad al instante
     setDeleteTarget(null);
-    setMobilePanelOpen(false);
+    if (selectedPropertyId === target.id) {
+      setSelectedPropertyId(null);
+    }
     setOptimisticDeletedIds((prev) => ({ ...prev, [target.id]: true }));
 
-    const nextAvailable = filteredProperties.find((p) => p.id !== target.id);
-    setSelectedPropertyId(nextAvailable?.id ?? null);
-
     startMutationTransition(async () => {
-      const res = await softDeletePropertyAction(target.id);
-      if (!res.ok) {
+      try {
+        const res = await softDeletePropertyAction(target.id);
+        if (!res.ok) {
+          throw new Error(res.error ?? "Intenta nuevamente.");
+        }
+
+        toast.success("Propiedad archivada", target.title);
+        router.refresh();
+      } catch (error) {
         setOptimisticDeletedIds((prev) => {
           const next = { ...prev };
           delete next[target.id];
           return next;
         });
-        setSelectedPropertyId(prevSelectedId);
         toast.error(
           "No se pudo archivar la propiedad",
-          res.error ?? "Intenta nuevamente."
+          error instanceof Error ? error.message : "Intenta nuevamente."
         );
-        return;
       }
-
-      toast.success("Propiedad archivada", target.title);
-      router.refresh();
     });
-  }
-
-  // Contenido reutilizable del panel de gestión de 3 pestañas (Desktop sticky + Mobile sheet)
-  function renderManagementPanel(property: PropertyListItem, isSheet: boolean) {
-    const allowedStatuses = VALID_STATUSES_BY_OPERATION[property.operationType];
-    const ownerWaHref = sanitizeWhatsAppHref(property.ownerPhone);
-    const tenantWaHref = sanitizeWhatsAppHref(property.activeLease?.tenantPhone);
-    const areaDetail = formatAreaWithConversion(
-      property.totalArea,
-      property.areaUnit
-    );
-    const coveredAreaDetail = formatAreaShort(
-      property.coveredArea,
-      property.areaUnit
-    );
-
-    const tabs: Array<{ id: PanelTab; label: string; count?: number }> = [
-      { id: "summary", label: "Resumen" },
-      {
-        id: "gallery",
-        label: "Galería",
-        count: activeDetail?.media.length ?? property.mediaCount,
-      },
-      { id: "finance", label: "Finanzas" },
-    ];
-
-    return (
-      <div className="flex h-full flex-col">
-        {/* Cabecera del panel */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="emerald">
-                {PROPERTY_CATEGORY_LABELS[property.category]}
-              </Badge>
-              <Badge variant={STATUS_BADGE_VARIANT[property.status]} dot>
-                {PROPERTY_STATUS_LABELS[property.status]}
-              </Badge>
-              {property.code ? (
-                <Badge variant="neutral" mono>
-                  {property.code}
-                </Badge>
-              ) : null}
-            </div>
-
-            <h2 className="mt-2 break-words text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              {property.title}
-            </h2>
-
-            {property.addressLine || property.neighborhood || property.city ? (
-              <p className="mt-0.5 flex items-center gap-1 break-words text-xs text-[var(--text-secondary)]">
-                <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span>
-                  {[property.addressLine, property.neighborhood, property.city]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              </p>
-            ) : null}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Copiar ficha para WhatsApp"
-              aria-label="Copiar ficha para WhatsApp"
-              onClick={() => void handleCopyCommercialPitch(property)}
-            >
-              {copiedId === property.id ? (
-                <Check className="h-4 w-4 text-emerald-500" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </Button>
-
-            {canWrite ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                title="Editar ficha"
-                aria-label="Editar ficha"
-                onClick={() => {
-                  setEditingProperty(property);
-                  setFormOpen(true);
-                }}
-              >
-                <Pencil className="h-4 w-4" />
-              </Button>
-            ) : null}
-
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Cerrar panel (Esc)"
-              aria-label="Cerrar panel"
-              onClick={() => {
-                if (isSheet) {
-                  setMobilePanelOpen(false);
-                } else {
-                  setSelectedPropertyId(null);
-                }
-              }}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-
-        {/* Selector de 3 pestañas */}
-        <div
-          role="tablist"
-          aria-label="Secciones de la propiedad"
-          className="grid shrink-0 grid-cols-3 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-1.5"
-        >
-          {tabs.map((tab) => {
-            const active = panelTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setPanelTab(tab.id)}
-                className={cn(
-                  "flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition-all duration-150",
-                  active
-                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm ring-1 ring-inset ring-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                )}
-              >
-                <span>{tab.label}</span>
-                {typeof tab.count === "number" && tab.count > 0 ? (
-                  <span className="rounded-full bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                    {tab.count}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Contenido scrollable de la pestaña activa */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-          {/* PESTAÑA 1: RESUMEN Y GESTIÓN */}
-          {panelTab === "summary" ? (
-            <div className="animate-gest-fade-up space-y-4">
-              {/* Precio y specs */}
-              <InsetTile padding="md" className="space-y-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <span className="block text-[11px] font-medium text-[var(--text-muted)]">
-                      {property.operationType === "rent"
-                        ? "Valor mensual"
-                        : "Valor publicado"}
-                    </span>
-                    <span className="font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
-                      {property.price !== null
-                        ? formatMoney(property.price, property.currency)
-                        : "Consultar"}
-                    </span>
-                  </div>
-                  {property.expensesAmount !== null &&
-                  property.expensesAmount > 0 ? (
-                    <div className="text-right">
-                      <span className="block text-[11px] text-[var(--text-muted)]">
-                        Expensas
-                      </span>
-                      <span className="font-mono text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
-                        + {formatMoney(property.expensesAmount, property.currency)}
-                      </span>
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
-                  <div>
-                    <span className="block text-[11px] text-[var(--text-muted)]">
-                      Tipo
-                    </span>
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {PROPERTY_TYPE_LABELS[property.propertyType]}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] text-[var(--text-muted)]">
-                      Superficie total
-                    </span>
-                    <span className="font-mono text-[var(--text-primary)] tabular-nums">
-                      {areaDetail ?? "No indicada"}
-                    </span>
-                  </div>
-                  {coveredAreaDetail ? (
-                    <div>
-                      <span className="block text-[11px] text-[var(--text-muted)]">
-                        Superficie cubierta
-                      </span>
-                      <span className="font-mono text-[var(--text-primary)] tabular-nums">
-                        {coveredAreaDetail}
-                      </span>
-                    </div>
-                  ) : null}
-                  {property.rooms || property.bedrooms || property.bathrooms ? (
-                    <div>
-                      <span className="block text-[11px] text-[var(--text-muted)]">
-                        Distribución
-                      </span>
-                      <span className="font-mono text-[var(--text-primary)] tabular-nums">
-                        {[
-                          property.rooms ? `${property.rooms} amb` : null,
-                          property.bedrooms
-                            ? `${property.bedrooms} dorm`
-                            : null,
-                          property.bathrooms
-                            ? `${property.bathrooms} ${property.bathrooms === 1 ? "baño" : "baños"}`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    </div>
-                  ) : null}
-                </div>
-
-                {property.description ? (
-                  <p className="border-t border-[var(--border-subtle)] pt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-                    {property.description}
-                  </p>
-                ) : null}
-              </InsetTile>
-
-              {/* Gestión rápida: Estado + Responsable */}
-              <div className="space-y-3">
-                <div className="space-y-2">
-                  <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Estado rápido
-                  </span>
-                  {canWrite ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {allowedStatuses.map((statusOption) => {
-                        const active = property.status === statusOption;
-                        return (
-                          <button
-                            key={statusOption}
-                            type="button"
-                            onClick={() =>
-                              handleQuickStatusChange(property, statusOption)
-                            }
-                            className={cn(
-                              "rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.96]",
-                              active
-                                ? "border-emerald-500 bg-emerald-600 text-white dark:border-emerald-400 dark:bg-emerald-400 dark:text-[#090A0A]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                            )}
-                          >
-                            {PROPERTY_STATUS_LABELS[statusOption]}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <Badge variant={STATUS_BADGE_VARIANT[property.status]} dot>
-                      {PROPERTY_STATUS_LABELS[property.status]}
-                    </Badge>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor={`quick-agent-${property.id}`}
-                    className="block text-xs font-semibold text-[var(--text-primary)]"
-                  >
-                    Quién atiende esta propiedad
-                  </label>
-                  {canWrite ? (
-                    <select
-                      id={`quick-agent-${property.id}`}
-                      value={property.assignedAgentId ?? ""}
-                      onChange={(e) =>
-                        handleQuickAgentChange(property, e.target.value)
-                      }
-                      className="h-10 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors focus:border-emerald-500/60 focus:outline-none"
-                    >
-                      <option value="">
-                        Sin asignar — lo gestiona el broker
-                      </option>
-                      {formOptions.agents.map((agent) => (
-                        <option key={agent.userId} value={agent.userId}>
-                          {agent.fullName}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      {property.assignedAgentName ??
-                        "Sin asignar — lo gestiona el broker"}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Propietario */}
-              <InsetTile padding="md" className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    <User className="h-3.5 w-3.5 text-emerald-500" />
-                    Propietario
-                  </span>
-                  <Link
-                    href="/contacts"
-                    prefetch
-                    className="text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-                  >
-                    Ver contactos
-                  </Link>
-                </div>
-
-                {property.ownerName ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                        {property.ownerName}
-                      </p>
-                      {property.ownerPhone ? (
-                        <p className="font-mono text-[11px] text-[var(--text-secondary)]">
-                          {property.ownerPhone}
-                        </p>
-                      ) : null}
-                    </div>
-                    {property.ownerPhone ? (
-                      <div className="flex items-center gap-1.5">
-                        <a
-                          href={`tel:${property.ownerPhone}`}
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
-                        >
-                          <Phone className="h-3 w-3 text-emerald-500" />
-                          Llamar
-                        </a>
-                        {ownerWaHref ? (
-                          <a
-                            href={ownerWaHref}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-700 transition-all hover:bg-emerald-500/20 active:scale-[0.97] dark:border-emerald-400/25 dark:text-emerald-300"
-                          >
-                            <MessageCircle className="h-3 w-3" />
-                            WhatsApp
-                          </a>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Sin propietario vinculado todavía.
-                  </p>
-                )}
-              </InsetTile>
-
-              {/* Inquilino activo */}
-              <InsetTile padding="md" className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    <User className="h-3.5 w-3.5 text-emerald-500" />
-                    Inquilino activo
-                  </span>
-                  <Link
-                    href="/leases"
-                    prefetch
-                    className="text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-                  >
-                    Ver alquileres
-                  </Link>
-                </div>
-
-                {property.activeLease ? (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                          {property.activeLease.tenantName}
-                        </p>
-                        <p className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                          {formatMoney(
-                            property.activeLease.monthlyRent,
-                            property.activeLease.currency
-                          )}
-                          /mes · Vence {property.activeLease.endDate}
-                        </p>
-                      </div>
-
-                      {property.activeLease.tenantPhone ? (
-                        <div className="flex items-center gap-1.5">
-                          <a
-                            href={`tel:${property.activeLease.tenantPhone}`}
-                            className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
-                          >
-                            <Phone className="h-3 w-3 text-emerald-500" />
-                            Llamar
-                          </a>
-                          {tenantWaHref ? (
-                            <a
-                              href={tenantWaHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-700 transition-all hover:bg-emerald-500/20 active:scale-[0.97] dark:border-emerald-400/25 dark:text-emerald-300"
-                            >
-                              <MessageCircle className="h-3 w-3" />
-                              WhatsApp
-                            </a>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--text-muted)]">
-                    No tiene un contrato de alquiler vigente vinculado.
-                  </p>
-                )}
-              </InsetTile>
-
-              {/* Acciones del panel */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleCopyCommercialPitch(property)}
-                >
-                  {copiedId === property.id ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  Copiar ficha WhatsApp
-                </Button>
-
-                {canWrite ? (
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setEditingProperty(property);
-                        setFormOpen(true);
-                      }}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      Editar
-                    </Button>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={() => setDeleteTarget(property)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Archivar
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {/* PESTAÑA 2: GALERÍA Y ARCHIVOS */}
-          {panelTab === "gallery" ? (
-            <div className="animate-gest-fade-up space-y-4">
-              {canWrite ? (
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFiles(true);
-                  }}
-                  onDragLeave={() => setIsDraggingFiles(false)}
-                  onDrop={handleDropFiles}
-                  className={cn(
-                    "relative flex flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-5 text-center transition-all duration-150",
-                    isDraggingFiles
-                      ? "border-emerald-500 bg-emerald-500/10"
-                      : "border-[var(--border-strong)] bg-[var(--bg-inset)] hover:border-emerald-500/50"
-                  )}
-                >
-                  {uploadProgress ? (
-                    <div className="flex flex-col items-center gap-2">
-                      <Loader2 className="h-5 w-5 animate-spin text-emerald-500" />
-                      <p className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">
-                        Subiendo archivo {uploadProgress.current} de{" "}
-                        {uploadProgress.total}...
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <UploadCloud className="h-5 w-5 text-emerald-500" />
-                      <p className="mt-2 text-xs font-semibold text-[var(--text-primary)]">
-                        Arrastra fotos o documentos aquí
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                        JPG, PNG, WEBP o PDF · Puedes elegir varios a la vez
-                      </p>
-                      <label className="mt-3 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-emerald-500 active:scale-[0.97] dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300">
-                        <ImagePlus className="h-3.5 w-3.5" />
-                        Elegir archivos
-                        <input
-                          type="file"
-                          multiple
-                          accept="image/jpeg,image/png,image/webp,image/avif,application/pdf"
-                          disabled={Boolean(uploadProgress)}
-                          onChange={handleFileInputChange}
-                          className="sr-only"
-                        />
-                      </label>
-                    </>
-                  )}
-                </div>
-              ) : null}
-
-              {isLoadingActiveDetail && !activeDetail ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--text-secondary)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-                  Cargando galería...
-                </div>
-              ) : activeDetailError && !activeDetail ? (
-                <InlineAlert variant="error" message={activeDetailError} />
-              ) : (
-                <>
-                  {/* Fotos */}
-                  {galleryImages.length > 0 ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-[var(--text-primary)]">
-                          Fotos ({galleryImages.length})
-                        </span>
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          Clic para ampliar
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2.5">
-                        {galleryImages.map((img, index) => (
-                          <div
-                            key={img.id}
-                            className="group overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)]"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setLightboxIndex(index)}
-                              className="relative block h-28 w-full overflow-hidden text-left"
-                            >
-                              <SafeImage
-                                src={img.signedUrl}
-                                alt={`Foto ${index + 1} de ${property.title}`}
-                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
-                                fallback={
-                                  <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]">
-                                    <Building2 className="h-5 w-5" />
-                                  </div>
-                                }
-                              />
-                              <span className="absolute right-2 top-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100">
-                                <Maximize2 className="h-3 w-3" />
-                              </span>
-                              {img.isCover ? (
-                                <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-[#090A0A]">
-                                  <Star className="h-2.5 w-2.5 fill-current" />
-                                  Portada
-                                </span>
-                              ) : null}
-                            </button>
-
-                            {canWrite ? (
-                              <div className="flex items-center justify-between gap-1 px-2.5 py-1.5 text-[11px]">
-                                <button
-                                  type="button"
-                                  disabled={img.isCover}
-                                  onClick={() => handleSetCover(img.id)}
-                                  className={cn(
-                                    "inline-flex items-center gap-1 font-medium transition-colors",
-                                    img.isCover
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                  )}
-                                >
-                                  <Star className="h-3 w-3" />
-                                  {img.isCover ? "Portada" : "Usar portada"}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeleteMediaTarget(img)}
-                                  aria-label="Eliminar foto"
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {/* Documentos PDF */}
-                  {galleryDocuments.length > 0 ? (
-                    <div className="space-y-2">
-                      <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                        Documentos ({galleryDocuments.length})
-                      </span>
-                      <div className="space-y-1.5">
-                        {galleryDocuments.map((doc, idx) => (
-                          <InsetTile
-                            key={doc.id}
-                            padding="sm"
-                            className="flex items-center justify-between gap-2"
-                          >
-                            <a
-                              href={doc.signedUrl ?? "#"}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-[var(--text-primary)] hover:text-emerald-600 dark:hover:text-emerald-400"
-                            >
-                              <FileText className="h-4 w-4 shrink-0 text-emerald-500" />
-                              <span className="truncate">
-                                Documento PDF #{idx + 1}
-                              </span>
-                              <ExternalLink className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                            </a>
-                            {canWrite ? (
-                              <button
-                                type="button"
-                                onClick={() => setDeleteMediaTarget(doc)}
-                                aria-label="Eliminar documento"
-                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            ) : null}
-                          </InsetTile>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {galleryImages.length === 0 &&
-                  galleryDocuments.length === 0 ? (
-                    <EmptyState
-                      compact
-                      icon={<Camera className="h-5 w-5" />}
-                      title="Sin fotos ni documentos todavía"
-                      description={
-                        canWrite
-                          ? "Sube las primeras fotos para destacar esta propiedad en tu cartera."
-                          : "Esta propiedad aún no tiene fotos o documentos cargados."
-                      }
-                    />
-                  ) : null}
-                </>
-              )}
-            </div>
-          ) : null}
-
-          {/* PESTAÑA 3: FINANZAS E HISTORIAL */}
-          {panelTab === "finance" ? (
-            <div className="animate-gest-fade-up space-y-4">
-              {/* Contrato vigente */}
-              <InsetTile padding="md" className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    <FileText className="h-3.5 w-3.5 text-emerald-500" />
-                    Contrato vigente
-                  </span>
-                  <Link
-                    href="/leases"
-                    prefetch
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
-                  >
-                    Ir a Alquileres
-                    <ArrowUpRight className="h-3 w-3" />
-                  </Link>
-                </div>
-
-                {property.activeLease ? (
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {property.activeLease.tenantName}
-                      </span>
-                      <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                        {formatMoney(
-                          property.activeLease.monthlyRent,
-                          property.activeLease.currency
-                        )}
-                        /mes
-                      </span>
-                    </div>
-                    <p className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                      Vigencia: {property.activeLease.startDate} →{" "}
-                      {property.activeLease.endDate}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--text-muted)]">
-                    No hay un contrato activo registrado para esta propiedad.
-                  </p>
-                )}
-              </InsetTile>
-
-              {/* Últimos pagos y liquidaciones */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                    <Wallet className="h-3.5 w-3.5 text-emerald-500" />
-                    Pagos y liquidaciones
-                  </span>
-                  <Link
-                    href="/billing"
-                    prefetch
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
-                  >
-                    Ir a Facturación
-                    <ArrowUpRight className="h-3 w-3" />
-                  </Link>
-                </div>
-
-                {isLoadingActiveDetail && !activeDetail ? (
-                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--text-secondary)]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
-                    Cargando movimientos...
-                  </div>
-                ) : activeDetail && activeDetail.payments.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {activeDetail.payments.map((payment) => (
-                      <InsetTile
-                        key={payment.id}
-                        padding="sm"
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-medium text-[var(--text-primary)]">
-                            {payment.description ??
-                              PAYMENT_ENTRY_LABELS[payment.entryType] ??
-                              "Movimiento"}
-                          </p>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                              {payment.periodMonth ?? payment.dueDate ?? "—"}
-                            </span>
-                            <Badge
-                              variant={
-                                PAYMENT_STATUS_VARIANT[payment.status] ??
-                                "neutral"
-                              }
-                            >
-                              {PAYMENT_STATUS_LABELS[payment.status] ??
-                                payment.status}
-                            </Badge>
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                          {formatMoney(payment.amount, payment.currency)}
-                        </span>
-                      </InsetTile>
-                    ))}
-                  </div>
-                ) : (
-                  <InsetTile padding="md" className="text-center">
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Todavía no hay cobros ni liquidaciones cargados para esta
-                      propiedad.
-                    </p>
-                  </InsetTile>
-                )}
-              </div>
-
-              {/* Actividad reciente (audit_logs reales) */}
-              <div className="space-y-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Clock className="h-3.5 w-3.5 text-emerald-500" />
-                  Actividad reciente
-                </span>
-
-                {activeDetail && activeDetail.auditLogs.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {activeDetail.auditLogs.map((log) => (
-                      <div
-                        key={log.id}
-                        className="flex items-start gap-2.5 rounded-2xl bg-[var(--bg-inset)] px-3 py-2.5 ring-1 ring-inset ring-[var(--border-subtle)]"
-                      >
-                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400" />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-[var(--text-primary)]">
-                            {log.label}
-                          </p>
-                          {log.detail ? (
-                            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                              {log.detail}
-                            </p>
-                          ) : null}
-                          <p className="mt-0.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                            {formatDateTimeInTimezone(
-                              log.createdAt,
-                              organizationTimezone
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <InsetTile padding="md" className="text-center">
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Los cambios de estado, fotos y ediciones aparecerán aquí.
-                    </p>
-                  </InsetTile>
-                )}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    );
   }
 
   return (
@@ -1735,12 +823,12 @@ export function PropertiesClientView({
                 variant="ai"
                 onClick={() =>
                   openGestAiCopilot(
-                    "Quiero cargar una nueva propiedad en mi cartera: "
+                    "Quiero gestionar propiedades de mi cartera: "
                   )
                 }
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Alta con Gest AI
+                Gestionar propiedades con Gest AI
               </Button>
             ) : null}
 
@@ -1803,10 +891,10 @@ export function PropertiesClientView({
         ) : null}
       </div>
 
-      {/* Layout 3 zonas en escritorio (Sub-barra categorías + Listado + Panel lateral) */}
-      <div className="grid items-start gap-5 xl:grid-cols-12">
-        {/* RF-01: Sub-barra lateral de categorías (Desktop xl+) */}
-        <aside className="hidden xl:sticky xl:top-6 xl:col-span-2 xl:block">
+      {/* Layout amplio de 2 zonas (Sub-barra categorías + Grilla a ancho completo) */}
+      <div className="flex flex-col gap-5 xl:flex-row xl:items-start">
+        {/* Sub-barra lateral de categorías (Desktop xl+) */}
+        <aside className="hidden xl:sticky xl:top-6 xl:block xl:w-[224px] xl:shrink-0">
           <SurfaceCard padding="sm" className="space-y-3">
             <div className="flex items-center justify-between px-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -1857,14 +945,8 @@ export function PropertiesClientView({
           </SurfaceCard>
         </aside>
 
-        {/* Columna central: Buscador + Filtros + Grilla de tarjetas */}
-        <section
-          className={cn(
-            "min-w-0 space-y-4",
-            selectedProperty ? "xl:col-span-6" : "xl:col-span-10"
-          )}
-        >
-          {/* RF-02: Buscador instantáneo + filtros operativos */}
+        {/* Área principal amplia: Buscador + Filtros + Grilla de 2 a 3 columnas */}
+        <section className="min-w-0 flex-1 space-y-4">
           <SurfaceCard padding="sm" className="space-y-3">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -1946,7 +1028,7 @@ export function PropertiesClientView({
                 aria-label="Filtrar por responsable"
                 value={agentFilter}
                 onChange={(e) => setAgentFilter(e.target.value)}
-                className="h-8 max-w-[170px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+                className="h-8 max-w-[180px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
               >
                 <option value="all">Todos los agentes</option>
                 <option value="unassigned">Sin asignar (broker)</option>
@@ -1988,7 +1070,7 @@ export function PropertiesClientView({
             </div>
           </SurfaceCard>
 
-          {/* RF-03: Grilla de tarjetas accionables */}
+          {/* Grilla amplia de tarjetas accionables */}
           {filteredProperties.length === 0 ? (
             <EmptyState
               icon={<Building2 className="h-5 w-5" />}
@@ -2006,7 +1088,11 @@ export function PropertiesClientView({
               }
               action={
                 hasActiveFilters ? (
-                  <Button variant="secondary" size="sm" onClick={clearAllFilters}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={clearAllFilters}
+                  >
                     <RotateCcw className="h-3.5 w-3.5" />
                     Limpiar filtros
                   </Button>
@@ -2026,16 +1112,8 @@ export function PropertiesClientView({
               }
             />
           ) : (
-            <div
-              className={cn(
-                "grid gap-4",
-                selectedProperty
-                  ? "sm:grid-cols-2"
-                  : "sm:grid-cols-2 lg:grid-cols-3"
-              )}
-            >
+            <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
               {filteredProperties.map((property) => {
-                const isSelected = selectedProperty?.id === property.id;
                 const areaShort = formatAreaShort(
                   property.totalArea,
                   property.areaUnit
@@ -2050,16 +1128,11 @@ export function PropertiesClientView({
                 return (
                   <article
                     key={property.id}
-                    onClick={() => handleSelectProperty(property.id, "summary")}
-                    className={cn(
-                      "group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border bg-[var(--bg-surface)] transition-all duration-150",
-                      isSelected
-                        ? "border-emerald-500/65 ring-2 ring-emerald-500/18 dark:border-emerald-400/60 dark:ring-emerald-400/18"
-                        : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                    )}
+                    onClick={() => handleOpenProperty(property.id, "summary")}
+                    className="group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(12,15,14,0.03)] transition-all duration-150 hover:border-[var(--border-strong)] dark:shadow-none"
                   >
                     {/* Portada uniforme con SafeImage */}
-                    <div className="relative h-40 w-full overflow-hidden bg-[var(--bg-inset)]">
+                    <div className="relative h-44 w-full overflow-hidden bg-[var(--bg-inset)]">
                       <SafeImage
                         src={property.coverSignedUrl}
                         alt={property.title}
@@ -2072,10 +1145,8 @@ export function PropertiesClientView({
                         }
                       />
 
-                      {/* Gradiente inferior sutil para contraste */}
                       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/55 to-transparent" />
 
-                      {/* Badges superiores */}
                       <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
                         <span className="rounded-full bg-[#090A0A]/80 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300 backdrop-blur-sm">
                           {PROPERTY_CATEGORY_LABELS[property.category]}
@@ -2089,7 +1160,6 @@ export function PropertiesClientView({
                         ) : null}
                       </div>
 
-                      {/* Contador de fotos (ej. 1/6) */}
                       {property.imageCount > 0 ? (
                         <span className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 rounded-full bg-[#090A0A]/75 px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
                           <Camera className="h-2.5 w-2.5 text-emerald-300" />
@@ -2113,7 +1183,7 @@ export function PropertiesClientView({
                         </span>
                       </div>
 
-                      <h3 className="mt-1 line-clamp-1 text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+                      <h3 className="mt-1 line-clamp-1 text-sm font-semibold tracking-tight text-[var(--text-primary)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
                         {property.title}
                       </h3>
 
@@ -2124,7 +1194,6 @@ export function PropertiesClientView({
                         </p>
                       ) : null}
 
-                      {/* Precio + Specs compactas */}
                       <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
                         <span className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
                           {property.price !== null
@@ -2139,9 +1208,7 @@ export function PropertiesClientView({
                         </span>
                       </div>
 
-                      {property.rooms ||
-                      property.bathrooms ||
-                      areaShort ? (
+                      {property.rooms || property.bathrooms || areaShort ? (
                         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                           {property.rooms ? (
                             <span className="inline-flex items-center gap-1 font-mono tabular-nums">
@@ -2165,26 +1232,21 @@ export function PropertiesClientView({
                         </div>
                       ) : null}
 
-                      {/* Inquilino activo o Propietario */}
                       <div className="mt-3 rounded-xl bg-[var(--bg-inset)] px-2.5 py-2 text-[11px] ring-1 ring-inset ring-[var(--border-subtle)]">
                         {property.activeLease ? (
-                          <div className="flex min-w-0 items-center justify-between gap-2">
-                            <span className="truncate text-[var(--text-secondary)]">
-                              Inquilino:{" "}
-                              <strong className="font-semibold text-[var(--text-primary)]">
-                                {property.activeLease.tenantName}
-                              </strong>
-                            </span>
-                          </div>
+                          <span className="block truncate text-[var(--text-secondary)]">
+                            Inquilino:{" "}
+                            <strong className="font-semibold text-[var(--text-primary)]">
+                              {property.activeLease.tenantName}
+                            </strong>
+                          </span>
                         ) : property.ownerName ? (
-                          <div className="flex min-w-0 items-center justify-between gap-2">
-                            <span className="truncate text-[var(--text-secondary)]">
-                              Propietario:{" "}
-                              <strong className="font-semibold text-[var(--text-primary)]">
-                                {property.ownerName}
-                              </strong>
-                            </span>
-                          </div>
+                          <span className="block truncate text-[var(--text-secondary)]">
+                            Propietario:{" "}
+                            <strong className="font-semibold text-[var(--text-primary)]">
+                              {property.ownerName}
+                            </strong>
+                          </span>
                         ) : (
                           <span className="block truncate text-[var(--text-muted)]">
                             {property.assignedAgentName
@@ -2197,13 +1259,13 @@ export function PropertiesClientView({
                       {/* Botones rápidos en 1 clic */}
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-3"
+                        className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-3"
                       >
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
-                              handleSelectProperty(property.id, "summary")
+                              handleOpenProperty(property.id, "summary")
                             }
                             className="inline-flex h-7 items-center rounded-full bg-emerald-500/12 px-2.5 text-[11px] font-semibold text-emerald-700 transition-all duration-150 hover:bg-emerald-500/20 active:scale-[0.96] dark:bg-emerald-400/12 dark:text-emerald-300"
                           >
@@ -2212,7 +1274,7 @@ export function PropertiesClientView({
                           <button
                             type="button"
                             onClick={() =>
-                              handleSelectProperty(property.id, "finance")
+                              handleOpenProperty(property.id, "finance")
                             }
                             className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-all duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.96]"
                           >
@@ -2251,7 +1313,7 @@ export function PropertiesClientView({
                             title="Ver finanzas y pagos"
                             aria-label="Ver finanzas y pagos"
                             onClick={() =>
-                              handleSelectProperty(property.id, "finance")
+                              handleOpenProperty(property.id, "finance")
                             }
                             className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] transition-all duration-150 hover:border-emerald-500/40 hover:text-emerald-600 active:scale-[0.94] dark:hover:text-emerald-400"
                           >
@@ -2282,40 +1344,52 @@ export function PropertiesClientView({
             </div>
           )}
         </section>
-
-        {/* RF-04: Panel de gestión lateral sticky en escritorio (xl+) */}
-        {selectedProperty ? (
-          <aside className="hidden xl:sticky xl:top-6 xl:col-span-4 xl:block">
-            <SurfaceCard
-              padding="none"
-              className="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden"
-            >
-              {renderManagementPanel(selectedProperty, false)}
-            </SurfaceCard>
-          </aside>
-        ) : null}
       </div>
 
-      {/* Sheet lateral/inferior para móvil y tablet (<xl) sin perder filtros ni scroll */}
-      {mobilePanelOpen && selectedProperty ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Gestión de ${selectedProperty.title}`}
-          className="fixed inset-0 z-40 flex items-end justify-end xl:hidden"
-        >
-          <div
-            onClick={() => setMobilePanelOpen(false)}
-            aria-hidden="true"
-            className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
-          />
-          <div className="animate-gest-fade-up relative z-10 flex h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom)] shadow-2xl sm:h-full sm:rounded-l-3xl sm:rounded-tr-none">
-            {renderManagementPanel(selectedProperty, true)}
-          </div>
-        </div>
+      {/* Ventana modal dedicada de detalle (Resumen / Galería / Finanzas) */}
+      {selectedProperty ? (
+        <PropertyDetailModal
+          key={`${selectedProperty.id}-${detailModalTab}`}
+          property={selectedProperty}
+          open={Boolean(selectedProperty)}
+          initialTab={detailModalTab}
+          preventClose={Boolean(
+            deleteTarget || deleteMediaTarget || lightboxIndex !== null
+          )}
+          onClose={() => {
+            if (
+              !deleteTarget &&
+              !deleteMediaTarget &&
+              lightboxIndex === null
+            ) {
+              setSelectedPropertyId(null);
+            }
+          }}
+          formOptions={formOptions}
+          canWrite={canWrite}
+          organizationTimezone={organizationTimezone}
+          detailData={activeDetail}
+          detailError={activeDetailError}
+          loadingDetail={loadingDetailId === selectedProperty.id}
+          uploadProgress={uploadProgress}
+          copied={copiedId === selectedProperty.id}
+          onCopyPitch={(p) => void handleCopyCommercialPitch(p)}
+          onQuickStatusChange={handleQuickStatusChange}
+          onQuickAgentChange={handleQuickAgentChange}
+          onUploadFiles={(files) => void uploadFiles(files)}
+          onOpenLightbox={setLightboxIndex}
+          onSetCover={handleSetCover}
+          onRequestDeleteMedia={setDeleteMediaTarget}
+          onEdit={(propToEdit) => {
+            setSelectedPropertyId(null);
+            setEditingProperty(propToEdit);
+            setFormOpen(true);
+          }}
+          onRequestArchive={setDeleteTarget}
+        />
       ) : null}
 
-      {/* Asistente guiado de 3 pasos (RF-05) */}
+      {/* Asistente guiado de 3 pasos con fotos integradas */}
       {formOpen ? (
         <PropertyFormModal
           key={editingProperty?.id ?? "new-property"}
@@ -2337,7 +1411,6 @@ export function PropertiesClientView({
                 delete next[savedId];
                 return next;
               });
-              setSelectedPropertyId(savedId);
               void fetchPropertyDetail(savedId);
             }
           }}

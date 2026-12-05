@@ -7,6 +7,7 @@ const PASSWORD_CHANGE_ROUTE = "/change-password";
 const MACHINE_OR_PWA_PREFIXES = [
   "/api/health",
   "/api/webhooks/",
+  "/api/integrations/",
   "/api/cron/",
   "/manifest.webmanifest",
   "/sw.js",

@@ -37,6 +37,270 @@ export interface MissingPropertyIntakeField {
   question: string;
 }
 
+export const propertyIntakeMediaItemSchema = z
+  .object({
+    url: z.string().trim().url("URL de imagen/archivo inválida.").optional(),
+    base64: z.string().trim().min(10, "Contenido base64 inválido.").optional(),
+    mimeType: z.string().trim().max(100).optional(),
+    filename: z.string().trim().max(180).optional(),
+    isCover: z.boolean().optional(),
+  })
+  .refine((item) => Boolean(item.url || item.base64), {
+    message: "Cada archivo en media debe incluir una URL o contenido base64.",
+  });
+
+export type PropertyIntakeMediaItem = z.infer<
+  typeof propertyIntakeMediaItemSchema
+>;
+
+/**
+ * Parser robusto de montos en formato LATAM/Argentina y Estados Unidos,
+ * además de atajos conversacionales de WhatsApp ("850 mil", "1,5 millones"):
+ * - "900.000" -> 900000
+ * - "175.500" -> 175500
+ * - "1.250.000,50" -> 1250000.5
+ * - "900,000" -> 900000
+ * - "1,250,000.50" -> 1250000.5
+ * - "540000" -> 540000
+ * - "175.50" -> 175.5
+ * - "850 mil" / "850k" -> 850000
+ */
+export function parseLocalizedMoneyInput(
+  raw: string | number | null | undefined
+): number | null {
+  if (raw === null || raw === undefined) return null;
+
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return Math.round(raw * 100) / 100;
+  }
+
+  let text = String(raw).trim();
+  if (!text) return null;
+
+  // Rechazar negativos explícitos
+  if (/^\s*-/.test(text)) return null;
+
+  // Quitar prefijos/símbolos monetarios frecuentes
+  text = text
+    .replace(/\b(ARS|USD|US\$|U\$S|PESOS|DOLARES|DÓLARES)\b/gi, "")
+    .replace(/US\$|U\$S|\$|€/gi, "")
+    .trim();
+
+  if (!text) return null;
+
+  // Detectar multiplicadores conversacionales ("850 mil", "850k", "1,5 millones", "1.5M")
+  let multiplier = 1;
+  const shorthandMatch = text.match(
+    /^([0-9.,\s]+)\s*(mil|k|millones|millón|millon|m)$/i
+  );
+  if (shorthandMatch) {
+    text = shorthandMatch[1].trim();
+    const unit = shorthandMatch[2].toLowerCase();
+    if (unit === "mil" || unit === "k") {
+      multiplier = 1_000;
+    } else {
+      multiplier = 1_000_000;
+    }
+  }
+
+  // Limpiar espacios internos entre dígitos (ej. "900 000")
+  const compact = text.replace(/\s+/g, "");
+  if (!/^[0-9]+(?:[.,][0-9]+)*$/.test(compact)) {
+    return null;
+  }
+
+  const hasDot = compact.includes(".");
+  const hasComma = compact.includes(",");
+  let normalizedNumberStr = compact;
+
+  if (hasDot && hasComma) {
+    // El último separador es decimal; el anterior es separador de miles
+    const lastDot = compact.lastIndexOf(".");
+    const lastComma = compact.lastIndexOf(",");
+    if (lastComma > lastDot) {
+      // Ej. "1.250.000,50"
+      normalizedNumberStr = compact.replace(/\./g, "").replace(",", ".");
+    } else {
+      // Ej. "1,250,000.50"
+      normalizedNumberStr = compact.replace(/,/g, "");
+    }
+  } else if (hasDot) {
+    const parts = compact.split(".");
+    if (parts.length > 2) {
+      // Múltiples puntos -> separador de miles ("1.250.000")
+      const allThousands = parts.slice(1).every((seg) => seg.length === 3);
+      if (!allThousands) return null;
+      normalizedNumberStr = parts.join("");
+    } else {
+      const [intPart, fracPart] = parts;
+      // Si hay multiplicador ("1.5 millones" / "175.5 mil"), un único punto es decimal
+      // salvo que sea exactamente 3 dígitos y > 0 sin multiplicador ("900.000", "175.500")
+      if (
+        multiplier === 1 &&
+        fracPart.length === 3 &&
+        intPart.length >= 1 &&
+        !/^0+$/.test(intPart)
+      ) {
+        normalizedNumberStr = `${intPart}${fracPart}`;
+      } else {
+        normalizedNumberStr = `${intPart}.${fracPart}`;
+      }
+    }
+  } else if (hasComma) {
+    const parts = compact.split(",");
+    if (parts.length > 2) {
+      // Múltiples comas -> separador de miles ("1,250,000")
+      const allThousands = parts.slice(1).every((seg) => seg.length === 3);
+      if (!allThousands) return null;
+      normalizedNumberStr = parts.join("");
+    } else {
+      const [intPart, fracPart] = parts;
+      if (
+        multiplier === 1 &&
+        fracPart.length === 3 &&
+        intPart.length >= 1 &&
+        !/^0+$/.test(intPart)
+      ) {
+        normalizedNumberStr = `${intPart}${fracPart}`;
+      } else {
+        normalizedNumberStr = `${intPart}.${fracPart}`;
+      }
+    }
+  }
+
+  const parsed = Number(normalizedNumberStr) * multiplier;
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return Math.round(parsed * 100) / 100;
+}
+
+/**
+ * Formatea un valor numérico guardado para editarlo cómodamente en un input de texto
+ * según la moneda elegida (ej. 900000 ARS -> "900.000", 185000 USD -> "185,000").
+ */
+export function formatLocalizedMoneyInput(
+  amount: number | null | undefined,
+  currency: Currency
+): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return "";
+  }
+  const hasCents = Math.abs(amount % 1) > 0.001;
+  const locale = currency === "ARS" ? "es-AR" : "en-US";
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  }).format(amount);
+}
+
+/**
+ * Parsea superficies tolerando coma decimal o sufijos ("82,5", "82.5 m2", "1,250 sqft").
+ */
+export function parseLocalizedAreaInput(
+  raw: string | number | null | undefined
+): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw * 100) / 100 : null;
+  }
+  const cleaned = String(raw)
+    .replace(/\b(m2|m²|mts2|mts|sqft|sq\.?\s*ft\.?|ft2)\b/gi, "")
+    .trim();
+  return parseLocalizedMoneyInput(cleaned);
+}
+
+function normalizeOperationAlias(
+  raw: unknown
+): PropertyOperationIntent | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (!val) return undefined;
+  if (val === "rent" || val === "alquiler" || val === "alquilar" || val === "renta") {
+    return "rent";
+  }
+  if (val === "sale" || val === "venta" || val === "vender") {
+    return "sale";
+  }
+  if (val === "purchased" || val === "comprada" || val === "compra" || val === "comprado") {
+    return "purchased";
+  }
+  return undefined;
+}
+
+function normalizePropertyTypeAlias(raw: unknown): PropertyTypeValue | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (!val) return undefined;
+  if (
+    val === "apartment" ||
+    val === "departamento" ||
+    val === "depto" ||
+    val === "dpto" ||
+    val === "condo" ||
+    val === "piso" ||
+    val === "monoambiente"
+  ) {
+    return "apartment";
+  }
+  if (val === "house" || val === "casa" || val === "chalet" || val === "duplex") {
+    return "house";
+  }
+  if (val === "ph") return "ph";
+  if (
+    val === "commercial" ||
+    val === "local" ||
+    val === "local comercial" ||
+    val === "galpon" ||
+    val === "fondo de comercio"
+  ) {
+    return "commercial";
+  }
+  if (val === "office" || val === "oficina" || val === "consultorio") {
+    return "office";
+  }
+  if (val === "land" || val === "terreno" || val === "lote" || val === "campo") {
+    return "land";
+  }
+  if (val === "other" || val === "otro" || val === "cochera") {
+    return "other";
+  }
+  return undefined;
+}
+
+function normalizeCurrencyAlias(raw: unknown): Currency | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (!val) return undefined;
+  if (val === "usd" || val === "us$" || val === "u$s" || val === "dolar" || val === "dolares") {
+    return "USD";
+  }
+  if (val === "ars" || val === "pesos" || val === "peso" || val === "$") {
+    return "ARS";
+  }
+  return undefined;
+}
+
+function normalizeAreaUnitAlias(raw: unknown): AreaUnit | undefined {
+  if (typeof raw !== "string") return undefined;
+  const val = raw.trim().toLowerCase();
+  if (!val) return undefined;
+  if (val === "sqft" || val === "ft2" || val === "sq ft") return "sqft";
+  if (val === "m2" || val === "m²" || val === "mts2") return "m2";
+  return undefined;
+}
+
 const optionalTrimmedString = (maxLength: number) =>
   z
     .string()
@@ -62,20 +326,87 @@ const optionalUuid = z
   })
   .pipe(z.string().uuid("Identificador inválido.").nullable());
 
+const localizedMoneyField = z
+  .union([z.number(), z.string()])
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === null || val === undefined) return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    const parsed = parseLocalizedMoneyInput(val);
+    if (parsed === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Ingresa un monto válido (ej. 900.000 o 175.500).",
+      });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+
+const localizedAreaField = z
+  .union([z.number(), z.string()])
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === null || val === undefined) return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    const parsed = parseLocalizedAreaInput(val);
+    if (parsed === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Ingresa una superficie válida.",
+      });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+
+const optionalIntField = z
+  .union([z.number(), z.string()])
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === null || val === undefined) return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    const num = typeof val === "number" ? val : Number(val.trim());
+    if (!Number.isInteger(num) || num < 0 || num > 99) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Ingresa un número entero entre 0 y 99.",
+      });
+      return z.NEVER;
+    }
+    return num;
+  });
+
 /**
  * Borrador parcial y tolerante para el alta guiada de propiedades.
  * Comparte contrato con:
  * - Asistente de 3 pasos en `/properties`
  * - Propuestas de Gest AI (`ai_action_proposals` -> `create_property`)
- * - Futuro flujo conversacional por WhatsApp
+ * - Endpoint servidor-a-servidor para publicación desde WhatsApp vía n8n
  */
 export const propertyIntakeDraftSchema = z.object({
   title: optionalTrimmedString(160),
   code: optionalTrimmedString(40),
   description: optionalTrimmedString(2000),
-  propertyType: propertyTypeEnum.optional(),
-  operationIntent: z.enum(["rent", "sale", "purchased"]).optional(),
-  operationType: propertyOperationEnum.optional(),
+  propertyType: z
+    .preprocess((v) => normalizePropertyTypeAlias(v) ?? v, propertyTypeEnum)
+    .optional(),
+  operationIntent: z
+    .preprocess(
+      (v) => normalizeOperationAlias(v) ?? v,
+      z.enum(["rent", "sale", "purchased"])
+    )
+    .optional(),
+  operationType: z
+    .preprocess((v) => {
+      const alias = normalizeOperationAlias(v);
+      if (alias === "purchased") return "sale";
+      return alias ?? v;
+    }, propertyOperationEnum)
+    .optional(),
   status: propertyStatusEnum.optional(),
   ownerContactId: optionalUuid.optional(),
   assignedAgentId: optionalUuid.optional(),
@@ -84,27 +415,107 @@ export const propertyIntakeDraftSchema = z.object({
   city: optionalTrimmedString(100),
   stateProvince: optionalTrimmedString(100),
   country: z.enum(["AR", "US"]).optional(),
-  price: z
-    .number()
-    .min(0, "El precio no puede ser negativo.")
-    .nullable()
+  price: localizedMoneyField,
+  expensesAmount: localizedMoneyField,
+  currency: z
+    .preprocess((v) => normalizeCurrencyAlias(v) ?? v, z.enum(["USD", "ARS"]))
     .optional(),
-  expensesAmount: z
-    .number()
-    .min(0, "Las expensas no pueden ser negativas.")
-    .nullable()
+  rooms: optionalIntField,
+  bedrooms: optionalIntField,
+  bathrooms: optionalIntField,
+  totalArea: localizedAreaField,
+  coveredArea: localizedAreaField,
+  areaUnit: z
+    .preprocess((v) => normalizeAreaUnitAlias(v) ?? v, z.enum(["m2", "sqft"]))
     .optional(),
-  currency: z.enum(["USD", "ARS"]).optional(),
-  rooms: z.number().int().min(0).max(99).nullable().optional(),
-  bedrooms: z.number().int().min(0).max(99).nullable().optional(),
-  bathrooms: z.number().int().min(0).max(99).nullable().optional(),
-  totalArea: z.number().min(0).nullable().optional(),
-  coveredArea: z.number().min(0).nullable().optional(),
-  areaUnit: z.enum(["m2", "sqft"]).optional(),
+  media: z.array(propertyIntakeMediaItemSchema).max(20).optional(),
 });
 
 export type PropertyIntakeDraftInput = z.input<typeof propertyIntakeDraftSchema>;
 export type PropertyIntakeDraft = z.output<typeof propertyIntakeDraftSchema>;
+
+/**
+ * Convierte un objeto JSON de n8n (snake_case o camelCase) a `PropertyIntakeDraftInput`.
+ */
+export function coerceExternalDraftRecord(
+  raw: Record<string, unknown>
+): PropertyIntakeDraftInput {
+  const pick = (...keys: string[]) => {
+    for (const k of keys) {
+      if (raw[k] !== undefined && raw[k] !== null && raw[k] !== "") {
+        return raw[k];
+      }
+    }
+    return undefined;
+  };
+
+  const rawMedia = Array.isArray(raw.media)
+    ? raw.media.map((item) => {
+        if (!item || typeof item !== "object") return item;
+        const m = item as Record<string, unknown>;
+        return {
+          url: m.url,
+          base64: m.base64,
+          mimeType: m.mimeType ?? m.mime_type,
+          filename: m.filename ?? m.file_name,
+          isCover: m.isCover ?? m.is_cover,
+        };
+      })
+    : undefined;
+
+  return {
+    title: pick("title") as string | undefined,
+    code: pick("code") as string | undefined,
+    description: pick("description") as string | undefined,
+    propertyType: pick("propertyType", "property_type") as
+      | PropertyTypeValue
+      | undefined,
+    operationIntent: pick("operationIntent", "operation_intent", "operation") as
+      | PropertyOperationIntent
+      | undefined,
+    operationType: pick("operationType", "operation_type") as
+      | PropertyOperationType
+      | undefined,
+    status: pick("status") as PropertyStatus | undefined,
+    ownerContactId: pick("ownerContactId", "owner_contact_id") as
+      | string
+      | undefined,
+    assignedAgentId: pick("assignedAgentId", "assigned_agent_id") as
+      | string
+      | undefined,
+    addressLine: pick("addressLine", "address_line", "address") as
+      | string
+      | undefined,
+    neighborhood: pick("neighborhood", "barrio", "zone") as string | undefined,
+    city: pick("city", "ciudad") as string | undefined,
+    stateProvince: pick("stateProvince", "state_province", "province") as
+      | string
+      | undefined,
+    country: pick("country") as Region | undefined,
+    price: pick("price", "precio") as string | number | undefined,
+    expensesAmount: pick("expensesAmount", "expenses_amount", "expensas") as
+      | string
+      | number
+      | undefined,
+    currency: pick("currency", "moneda") as Currency | undefined,
+    rooms: pick("rooms", "ambientes") as string | number | undefined,
+    bedrooms: pick("bedrooms", "dormitorios") as string | number | undefined,
+    bathrooms: pick("bathrooms", "banos", "baños") as
+      | string
+      | number
+      | undefined,
+    totalArea: pick("totalArea", "total_area", "superficie_total") as
+      | string
+      | number
+      | undefined,
+    coveredArea: pick("coveredArea", "covered_area", "superficie_cubierta") as
+      | string
+      | number
+      | undefined,
+    areaUnit: pick("areaUnit", "area_unit") as AreaUnit | undefined,
+    media: rawMedia as PropertyIntakeMediaItem[] | undefined,
+  };
+}
 
 export function resolveOperationAndStatus(draft: {
   operationIntent?: PropertyOperationIntent;
@@ -189,14 +600,18 @@ export function buildSuggestedPropertyTitle(draft: {
 
 /**
  * Detecta en orden conversacional qué datos esenciales faltan para completar una ficha.
- * Pensada para guiar a un agente por WhatsApp o al copiloto Gest AI paso a paso.
+ * Pensada para guiar a un agente por WhatsApp (n8n) o al copiloto Gest AI paso a paso.
  */
 export function getMissingPropertyIntakeFields(
-  draft: PropertyIntakeDraftInput
+  draft: PropertyIntakeDraftInput,
+  options?: { allowPriceOnRequest?: boolean }
 ): MissingPropertyIntakeField[] {
   const missing: MissingPropertyIntakeField[] = [];
 
-  if (!draft.operationIntent && !draft.operationType) {
+  const resolvedOp =
+    normalizeOperationAlias(draft.operationIntent) ??
+    normalizeOperationAlias(draft.operationType);
+  if (!resolvedOp) {
     missing.push({
       field: "operation",
       label: "Operación",
@@ -204,7 +619,8 @@ export function getMissingPropertyIntakeFields(
     });
   }
 
-  if (!draft.propertyType) {
+  const resolvedType = normalizePropertyTypeAlias(draft.propertyType);
+  if (!resolvedType) {
     missing.push({
       field: "propertyType",
       label: "Tipo de inmueble",
@@ -223,19 +639,22 @@ export function getMissingPropertyIntakeFields(
     });
   }
 
-  if (draft.price === undefined || draft.price === null) {
-    missing.push({
-      field: "price",
-      label: "Precio",
-      question: "¿Cuál es el precio publicado y en qué moneda (USD o ARS)?",
-    });
+  if (!options?.allowPriceOnRequest) {
+    const parsedPrice = parseLocalizedMoneyInput(draft.price);
+    if (parsedPrice === null) {
+      missing.push({
+        field: "price",
+        label: "Precio",
+        question: "¿Cuál es el precio publicado y en qué moneda (USD o ARS)?",
+      });
+    }
   }
 
   return missing;
 }
 
 /**
- * Normaliza un borrador parcial (del asistente de 3 pasos, Gest AI o futuro bot de WhatsApp)
+ * Normaliza un borrador parcial (del asistente de 3 pasos, Gest AI o bot de WhatsApp vía n8n)
  * aplicando los valores por defecto de la inmobiliaria y devolviendo un payload listo
  * para `createPropertyAction` / `createPropertySchema`.
  */
@@ -337,7 +756,7 @@ export function formatPropertyCommercialShareText(
 
   const specs: string[] = [];
   if (property.rooms !== null && property.rooms > 0) {
-    specs.push(`${property.rooms} ${property.rooms === 1 ? "amb" : "amb"}`);
+    specs.push(`${property.rooms} amb`);
   }
   if (property.bedrooms !== null && property.bedrooms > 0) {
     specs.push(

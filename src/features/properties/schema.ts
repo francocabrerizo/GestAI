@@ -115,6 +115,47 @@ export const propertyMediaIdSchema = z.object({
   propertyId: z.string().uuid("Identificador de propiedad inválido."),
 });
 
+export const preparePropertyMediaUploadSchema = z.object({
+  propertyId: z.string().uuid("Identificador de propiedad inválido."),
+  fileName: z.string().trim().min(1).max(200),
+  mimeType: z.enum([
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/avif",
+    "application/pdf",
+  ]),
+  fileSizeBytes: z
+    .number()
+    .int()
+    .positive("El archivo está vacío.")
+    .max(15 * 1024 * 1024, "El archivo supera el límite de 15 MB."),
+});
+
+export const finalizePropertyMediaUploadSchema = z.object({
+  propertyId: z.string().uuid("Identificador de propiedad inválido."),
+  storagePath: z.string().trim().min(5).max(500),
+  mimeType: z.enum([
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/avif",
+    "application/pdf",
+  ]),
+  fileSizeBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(15 * 1024 * 1024, "El archivo supera el límite de 15 MB."),
+  isCover: z.boolean().optional(),
+});
+
 export type CreatePropertyInput = z.infer<typeof createPropertySchema>;
 export type UpdatePropertyInput = z.infer<typeof updatePropertySchema>;
 export type QuickUpdatePropertyInput = z.infer<typeof quickUpdatePropertySchema>;
+export type PreparePropertyMediaUploadInput = z.infer<
+  typeof preparePropertyMediaUploadSchema
+>;
+export type FinalizePropertyMediaUploadInput = z.infer<
+  typeof finalizePropertyMediaUploadSchema
+>;
