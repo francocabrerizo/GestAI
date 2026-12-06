@@ -46,6 +46,10 @@ export async function createAiProposalAction(input: {
       timezone: ctx.organization.timezone,
       userId: ctx.user.id,
       userName: ctx.user.fullName,
+      permissionSubject: {
+        permissions: ctx.permissions,
+        role: { isSystemOwner: ctx.role.isSystemOwner },
+      },
       pathname: parsed.data.pathname,
       prompt: parsed.data.prompt,
     });

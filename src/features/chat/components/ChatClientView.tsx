@@ -1,16 +1,26 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Bot,
   Building2,
   Calendar,
+  FileText,
   Hand,
+  Image as ImageIcon,
   Inbox,
   Loader2,
   MessageSquare,
+  Mic,
   Plug,
   Plus,
   Search,
@@ -27,10 +37,15 @@ import { InlineAlert, Modal } from "@/shared/ui";
 import {
   assignConversationAgentAction,
   createConversationAction,
+  getChatMessageMediaUrlAction,
+  markConversationReadAction,
+  refreshChatInboxAction,
   scheduleVisitFromChatAction,
   sendChatMessageAction,
   toggleConversationAiModeAction,
 } from "../actions";
+
+const CHAT_LIVE_POLL_MS = 10_000;
 import {
   CHANNEL_META,
   DELIVERY_STATUS_LABELS,
@@ -56,23 +71,60 @@ export function ChatClientView({
 }: ChatClientViewProps) {
   const router = useRouter();
 
+  const [liveSnapshot, setLiveSnapshot] = useState<{
+    baseRef: ChatConversationItem[];
+    conversations: ChatConversationItem[];
+  } | null>(null);
+
+  const conversations = useMemo(
+    () =>
+      liveSnapshot && liveSnapshot.baseRef === data.conversations
+        ? liveSnapshot.conversations
+        : data.conversations,
+    [liveSnapshot, data.conversations]
+  );
+
+  const updateConversations = useCallback(
+    (
+      updater: (prev: ChatConversationItem[]) => ChatConversationItem[]
+    ) => {
+      setLiveSnapshot((prev) => {
+        const current =
+          prev && prev.baseRef === data.conversations
+            ? prev.conversations
+            : data.conversations;
+        return {
+          baseRef: data.conversations,
+          conversations: updater(current),
+        };
+      });
+    },
+    [data.conversations]
+  );
+
   const initialSelection = useMemo(() => {
     if (
       initialConversationId &&
-      data.conversations.some((c) => c.id === initialConversationId)
+      conversations.some((c) => c.id === initialConversationId)
     ) {
       return initialConversationId;
     }
     if (initialContactId) {
-      const byContact = data.conversations.find(
+      const byContact = conversations.find(
         (c) => c.contact.id === initialContactId
       );
       if (byContact) return byContact.id;
     }
-    return data.conversations[0]?.id ?? null;
-  }, [data.conversations, initialConversationId, initialContactId]);
+    return conversations[0]?.id ?? null;
+  }, [conversations, initialConversationId, initialContactId]);
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelection);
+  const [openingMediaId, setOpeningMediaId] = useState<string | null>(null);
+  const pollingRef = useRef(false);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
   const [channelFilter, setChannelFilter] = useState<string>("all");
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
   const [search, setSearch] = useState("");
@@ -101,9 +153,58 @@ export function ChatClientView({
   const [isSending, startSendTransition] = useTransition();
   const [isMutating, startMutateTransition] = useTransition();
 
+  const syncInboxSnapshot = useCallback(async (targetConvId?: string | null) => {
+    if (pollingRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    pollingRef.current = true;
+    try {
+      const activeId = targetConvId ?? selectedIdRef.current;
+      const res = await refreshChatInboxAction({
+        activeConversationId: activeId,
+      });
+      if (res.ok && res.data) {
+        const { conversations: freshList, activeMessages } = res.data;
+        updateConversations((prev) => {
+          const prevMessagesById = new Map(prev.map((c) => [c.id, c.messages]));
+          return freshList.map((conv) => ({
+            ...conv,
+            messages:
+              activeId && conv.id === activeId && activeMessages
+                ? activeMessages
+                : prevMessagesById.get(conv.id) ?? conv.messages,
+          }));
+        });
+      }
+    } catch {
+      // Polling de fondo silencioso
+    } finally {
+      pollingRef.current = false;
+    }
+  }, [updateConversations]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void syncInboxSnapshot();
+    }, CHAT_LIVE_POLL_MS);
+
+    function handleVisibility() {
+      if (document.visibilityState === "visible") {
+        void syncInboxSnapshot();
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [syncInboxSnapshot]);
+
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.conversations.filter((conv) => {
+    return conversations.filter((conv) => {
       if (channelFilter !== "all" && conv.channel !== channelFilter) {
         return false;
       }
@@ -124,21 +225,52 @@ export function ChatClientView({
       }
       return true;
     });
-  }, [data.conversations, channelFilter, onlyUnassigned, search]);
+  }, [conversations, channelFilter, onlyUnassigned, search]);
 
   const activeConversation: ChatConversationItem | null = useMemo(() => {
     if (!selectedId) return filteredConversations[0] ?? null;
     return (
-      data.conversations.find((c) => c.id === selectedId) ??
+      conversations.find((c) => c.id === selectedId) ??
       filteredConversations[0] ??
       null
     );
-  }, [data.conversations, filteredConversations, selectedId]);
+  }, [conversations, filteredConversations, selectedId]);
 
   const unassignedCount = useMemo(
-    () => data.conversations.filter((c) => !c.assignedTo).length,
-    [data.conversations]
+    () => conversations.filter((c) => !c.assignedTo).length,
+    [conversations]
   );
+
+  function handleSelectConversation(conv: ChatConversationItem) {
+    setSelectedId(conv.id);
+    if (conv.unreadCount > 0) {
+      updateConversations((prev) =>
+        prev.map((item) =>
+          item.id === conv.id ? { ...item, unreadCount: 0 } : item
+        )
+      );
+      void markConversationReadAction(conv.id);
+    }
+    void syncInboxSnapshot(conv.id);
+  }
+
+  async function handleOpenMessageMedia(messageId: string) {
+    if (openingMediaId) return;
+    setError(null);
+    setOpeningMediaId(messageId);
+    try {
+      const res = await getChatMessageMediaUrlAction(messageId);
+      if (!res.ok || !res.data?.url) {
+        setError(res.error ?? "No se pudo abrir el adjunto.");
+        return;
+      }
+      window.open(res.data.url, "_blank", "noopener,noreferrer");
+    } catch {
+      setError("No se pudo abrir el adjunto privado.");
+    } finally {
+      setOpeningMediaId(null);
+    }
+  }
 
   function handleSendMessage(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -421,10 +553,10 @@ export function ChatClientView({
                 const chMeta = CHANNEL_META[conv.channel];
 
                 return (
-                  <button
-                    key={conv.id}
-                    type="button"
-                    onClick={() => setSelectedId(conv.id)}
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => handleSelectConversation(conv)}
                     className={cn(
                       "w-full rounded-2xl border p-3 text-left transition-colors",
                       isSelected
@@ -611,7 +743,31 @@ export function ChatClientView({
                               : "border border-zinc-200/80 bg-[#F7F9F8] text-zinc-900 dark:border-white/[0.07] dark:bg-[#090A0A] dark:text-zinc-100"
                           )}
                         >
-                          {msg.body}
+                          {msg.hasMedia ? (
+                            <button
+                              type="button"
+                              disabled={openingMediaId !== null}
+                              onClick={() => handleOpenMessageMedia(msg.id)}
+                              className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                            >
+                              {openingMediaId === msg.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : msg.contentType === "image" ? (
+                                <ImageIcon className="h-3 w-3" />
+                              ) : msg.contentType === "audio" ? (
+                                <Mic className="h-3 w-3" />
+                              ) : (
+                                <FileText className="h-3 w-3" />
+                              )}
+                              {msg.mediaFileName ||
+                                (msg.contentType === "image"
+                                  ? "Ver imagen adjunta"
+                                  : msg.contentType === "audio"
+                                    ? "Escuchar audio"
+                                    : "Abrir documento")}
+                            </button>
+                          ) : null}
+                          {msg.body ? <div>{msg.body}</div> : null}
                         </div>
 
                         {isOutbound ? (

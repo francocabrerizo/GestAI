@@ -18,6 +18,7 @@ export interface CrmNavItem {
   href: string;
   permission: PermissionKey;
   anyPermissions?: readonly PermissionKey[];
+  allowAnyActiveMember?: boolean;
   icon: NavIconKey;
   description: string;
 }
@@ -51,6 +52,7 @@ export const CRM_NAV_ITEMS: readonly CrmNavItem[] = [
     label: "Mi equipo",
     href: "/team",
     permission: PERMISSIONS.TEAM_MANAGE,
+    allowAnyActiveMember: true,
     icon: "team",
     description: "Gestión de brokers, roles dinámicos, permisos y chat interno.",
   },

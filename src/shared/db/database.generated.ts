@@ -1854,6 +1854,7 @@ export type Database = {
           property_id: string
           reported_by_contact_id: string | null
           scheduled_for: string | null
+          settled_in_entry_id: string | null
           status: string
           title: string
           updated_at: string
@@ -1878,6 +1879,7 @@ export type Database = {
           property_id: string
           reported_by_contact_id?: string | null
           scheduled_for?: string | null
+          settled_in_entry_id?: string | null
           status?: string
           title: string
           updated_at?: string
@@ -1901,6 +1903,7 @@ export type Database = {
           property_id?: string
           reported_by_contact_id?: string | null
           scheduled_for?: string | null
+          settled_in_entry_id?: string | null
           status?: string
           title?: string
           updated_at?: string
@@ -1946,6 +1949,13 @@ export type Database = {
             columns: ["reported_by_contact_id"]
             isOneToOne: false
             referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "work_orders_settled_in_entry_id_fkey"
+            columns: ["settled_in_entry_id"]
+            isOneToOne: false
+            referencedRelation: "financial_entries"
             referencedColumns: ["id"]
           },
         ]

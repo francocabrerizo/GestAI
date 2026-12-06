@@ -1,13 +1,21 @@
 "use client";
 
-import { useOptimistic, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import {
+  useCallback,
+  useEffect,
+  useOptimistic,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { Hash, Loader2, MessageSquare, Send, User } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { InlineAlert } from "@/shared/ui";
-import { sendTeamMessageAction } from "../actions";
+import { refreshTeamMessagesAction, sendTeamMessageAction } from "../actions";
 import type { TeamMemberItem, TeamMessageItem } from "../domain";
+
+const TEAM_CHAT_POLL_MS = 10_000;
 
 let optimisticMsgSeq = 0;
 function nextOptimisticMsgId(): string {
@@ -38,9 +46,16 @@ export function TeamChatPanel({
   onSelectGeneral,
   onSelectDirect,
 }: TeamChatPanelProps) {
-  const router = useRouter();
+  const [polledState, setPolledState] = useState<{
+    baseRef: TeamMessageItem[];
+    messages: TeamMessageItem[];
+  } | null>(null);
+  const serverMessages =
+    polledState && polledState.baseRef === initialMessages
+      ? polledState.messages
+      : initialMessages;
   const [messages, addOptimisticMessage] = useOptimistic(
-    initialMessages,
+    serverMessages,
     (current: TeamMessageItem[], next: TeamMessageItem): TeamMessageItem[] => {
       if (current.some((m) => m.id === next.id)) return current;
       return [...current, next];
@@ -50,6 +65,48 @@ export function TeamChatPanel({
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSending, startSendTransition] = useTransition();
+  const feedRef = useRef<HTMLDivElement>(null);
+  const pollingRef = useRef(false);
+
+  const pollLatestMessages = useCallback(async () => {
+    if (pollingRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    pollingRef.current = true;
+    try {
+      const res = await refreshTeamMessagesAction();
+      if (res.ok && res.data) {
+        const freshMessages = res.data;
+        setPolledState({
+          baseRef: initialMessages,
+          messages: freshMessages,
+        });
+      }
+    } catch {
+      // Silencioso en polling de fondo para no interrumpir la escritura
+    } finally {
+      pollingRef.current = false;
+    }
+  }, [initialMessages]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void pollLatestMessages();
+    }, TEAM_CHAT_POLL_MS);
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void pollLatestMessages();
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [pollLatestMessages]);
 
   const teammates = members.filter(
     (m) => m.userId !== currentUserId && m.isActive
@@ -72,6 +129,12 @@ export function TeamChatPanel({
           msg.recipientUserId === currentUserId))
     );
   });
+
+  useEffect(() => {
+    if (feedRef.current) {
+      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    }
+  }, [visibleMessages.length, channelScope, activeRecipient?.userId]);
 
   function handleSend(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -106,12 +169,24 @@ export function TeamChatPanel({
         body: clean,
       });
 
-      if (!result.ok) {
+      if (!result.ok || !result.data) {
         setError(result.error ?? "No se pudo enviar el mensaje.");
         return;
       }
 
-      router.refresh();
+      const saved = result.data;
+      setPolledState((prev) => {
+        const current =
+          prev && prev.baseRef === initialMessages
+            ? prev.messages
+            : initialMessages;
+        return {
+          baseRef: initialMessages,
+          messages: current.some((m) => m.id === saved.id)
+            ? current
+            : [...current, saved],
+        };
+      });
     });
   }
 
@@ -195,7 +270,10 @@ export function TeamChatPanel({
       </div>
 
       {/* Messages feed */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+      <div
+        ref={feedRef}
+        className="flex-1 space-y-3 overflow-y-auto px-4 py-4"
+      >
         {visibleMessages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300/70 p-6 text-center dark:border-white/[0.08]">
             <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">

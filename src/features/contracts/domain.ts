@@ -159,6 +159,7 @@ export interface ContractViewItem {
   ownerPhone: string | null;
   paidCurrentMonth: boolean;
   pendingOwnerMaintenanceTotal: number;
+  pendingOwnerMaintenanceWorkOrderIds: string[];
   settlements: ContractSettlementSummary[];
   surveys: ContractSurveySummary[];
 }

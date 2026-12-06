@@ -122,6 +122,7 @@ export const generateOwnerSettlementSchema = z.object({
   deductionsAmount: positiveNumber.default(0),
   deductionsNote: z.string().trim().max(300).optional().or(z.literal("")),
   sendViaWhatsApp: z.boolean().default(false),
+  settledWorkOrderIds: z.array(z.string().uuid()).optional().default([]),
 });
 
 export const recordRentPaymentSchema = z.object({

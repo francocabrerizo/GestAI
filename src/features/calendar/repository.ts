@@ -8,6 +8,7 @@ import type {
 import {
   getOrgTodayIsoDate,
   localDateTimeToUtcIso,
+  shiftIsoDateDays,
 } from "@/shared/lib/dates";
 import {
   normalizeCalendarEventStatus,
@@ -16,14 +17,38 @@ import {
   type CalendarWorkspaceData,
 } from "./domain";
 
-export async function getCalendarWorkspaceData(params: {
+export function buildCalendarMonthWindowUtc(
+  year: number,
+  monthIndex: number,
+  timezone: string
+): { rangeStartIso: string; rangeEndIso: string } {
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const firstOfMonthIso = `${year}-${pad2(monthIndex + 1)}-01`;
+  const lastDay = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const lastOfMonthIso = `${year}-${pad2(monthIndex + 1)}-${pad2(lastDay)}`;
+
+  // Margen de 7 días antes y después para cubrir celdas adyacentes de la grilla de 6 semanas
+  const paddedStartIso = shiftIsoDateDays(firstOfMonthIso, -7);
+  const paddedEndIso = shiftIsoDateDays(lastOfMonthIso, 7);
+
+  return {
+    rangeStartIso: localDateTimeToUtcIso(paddedStartIso, "00:00", timezone),
+    rangeEndIso: localDateTimeToUtcIso(paddedEndIso, "23:59", timezone),
+  };
+}
+
+export async function listCalendarEventsForMonth(params: {
   organizationId: string;
-  organizationName: string;
+  year: number;
+  monthIndex: number;
   timezone: string;
-  currentUserId: string;
-  canWrite: boolean;
-}): Promise<CalendarWorkspaceData> {
+}): Promise<CalendarEventViewItem[]> {
   const supabase = await createServerSupabaseClient();
+  const { rangeStartIso, rangeEndIso } = buildCalendarMonthWindowUtc(
+    params.year,
+    params.monthIndex,
+    params.timezone
+  );
 
   const [eventsRes, propertiesRes, contactsRes, dealsRes, membersRes] =
     await Promise.all([
@@ -31,8 +56,121 @@ export async function getCalendarWorkspaceData(params: {
         .from("calendar_events")
         .select("*")
         .eq("organization_id", params.organizationId)
-        .order("start_at", { ascending: true })
-        .limit(500),
+        .gte("start_at", rangeStartIso)
+        .lte("start_at", rangeEndIso)
+        .order("start_at", { ascending: true }),
+      supabase
+        .from("properties")
+        .select("id, title, code")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null),
+      supabase
+        .from("contacts")
+        .select("id, full_name, phone")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null),
+      supabase
+        .from("deals")
+        .select("id, title")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null),
+      supabase
+        .from("organization_members")
+        .select("user_id, is_active, users(id, full_name)")
+        .eq("organization_id", params.organizationId)
+        .eq("is_active", true),
+    ]);
+
+  if (eventsRes.error) {
+    throw new Error(
+      `Error al consultar eventos de calendario: ${eventsRes.error.message}`
+    );
+  }
+
+  const propertyMap = new Map(
+    (propertiesRes.data ?? []).map((p) => [
+      p.id,
+      { title: p.title, code: p.code },
+    ])
+  );
+  const contactMap = new Map(
+    (contactsRes.data ?? []).map((c) => [
+      c.id,
+      { fullName: c.full_name, phone: c.phone },
+    ])
+  );
+  const dealMap = new Map(
+    (dealsRes.data ?? []).map((d) => [d.id, { title: d.title }])
+  );
+  const agentMap = new Map<string, { fullName: string }>();
+  for (const m of membersRes.data ?? []) {
+    const u = Array.isArray(m.users) ? m.users[0] : m.users;
+    if (u) agentMap.set(u.id, { fullName: u.full_name });
+  }
+
+  return (eventsRes.data ?? []).map((row) => {
+    const prop = row.property_id ? propertyMap.get(row.property_id) : undefined;
+    const contact = row.contact_id ? contactMap.get(row.contact_id) : undefined;
+    const deal = row.deal_id ? dealMap.get(row.deal_id) : undefined;
+    const agent = row.assigned_to ? agentMap.get(row.assigned_to) : undefined;
+
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      eventType: normalizeCalendarEventType(row.event_type),
+      status: normalizeCalendarEventStatus(row.status),
+      startAt: row.start_at,
+      endAt: row.end_at,
+      reminder24hEnabled: row.reminder_24h_enabled,
+      reminder24hSentAt: row.reminder_24h_sent_at,
+      leadConfirmedAt: row.lead_confirmed_at,
+      assignedTo: row.assigned_to,
+      assignedAgentName: agent?.fullName ?? null,
+      propertyId: row.property_id,
+      propertyTitle: prop
+        ? prop.code
+          ? `[${prop.code}] ${prop.title}`
+          : prop.title
+        : null,
+      contactId: row.contact_id,
+      contactName: contact?.fullName ?? null,
+      contactPhone: contact?.phone ?? null,
+      dealId: row.deal_id,
+      dealTitle: deal?.title ?? null,
+    };
+  });
+}
+
+export async function getCalendarWorkspaceData(params: {
+  organizationId: string;
+  organizationName: string;
+  timezone: string;
+  currentUserId: string;
+  canWrite: boolean;
+  year?: number;
+  monthIndex?: number;
+}): Promise<CalendarWorkspaceData> {
+  const supabase = await createServerSupabaseClient();
+  const todayIso = getOrgTodayIsoDate(params.timezone);
+  const [todayYear, todayMonth] = todayIso.split("-").map(Number);
+  const targetYear = params.year ?? (todayYear || 2026);
+  const targetMonthIndex = params.monthIndex ?? ((todayMonth || 1) - 1);
+  const { rangeStartIso, rangeEndIso } = buildCalendarMonthWindowUtc(
+    targetYear,
+    targetMonthIndex,
+    params.timezone
+  );
+
+  const [eventsRes, propertiesRes, contactsRes, dealsRes, membersRes] =
+    await Promise.all([
+      supabase
+        .from("calendar_events")
+        .select("*")
+        .eq("organization_id", params.organizationId)
+        .gte("start_at", rangeStartIso)
+        .lte("start_at", rangeEndIso)
+        .order("start_at", { ascending: true }),
       supabase
         .from("properties")
         .select("id, title, code, assigned_agent_id")

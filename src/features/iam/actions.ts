@@ -33,6 +33,7 @@ import {
   createTeamChatMessage,
   deleteCustomOrganizationRole,
   getTeamMemberHistoryAndReviews,
+  listOrganizationTeamMessages,
   onboardBrokerTenant,
   provisionTeamMemberRecords,
   updateCustomOrganizationRole,
@@ -526,13 +527,36 @@ export async function getMemberDetailAction(
   }
 }
 
+export async function refreshTeamMessagesAction(): Promise<
+  TeamActionResult<TeamMessageItem[]>
+> {
+  // Cualquier miembro activo de la organización puede leer el chat interno (RLS filtra directos)
+  const ctx = await getAuthContext();
+  try {
+    const messages = await listOrganizationTeamMessages(
+      ctx.organization.id,
+      100
+    );
+    return { ok: true, data: messages };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudieron actualizar los mensajes.",
+    };
+  }
+}
+
 export async function sendTeamMessageAction(input: {
   channelScope: "general" | "direct";
   recipientUserId?: string | null;
   body: string;
 }): Promise<TeamActionResult<TeamMessageItem>> {
+  // Chat interno habilitado para cualquier miembro activo (desacoplado de `team:manage`).
+  // El aislamiento de tenant y emisor está garantizado por `getAuthContext()` + RLS en `team_messages`.
   const ctx = await getAuthContext();
-  assertPermission(ctx, PERMISSIONS.TEAM_MANAGE);
 
   const parsed = sendTeamMessageSchema.safeParse(input);
   if (!parsed.success) {

@@ -220,8 +220,10 @@ function AppShellInner({ auth, initialProposals, children }: AppShellProps) {
     };
   }, [mobileNavOpen]);
 
-  const visibleNavItems = CRM_NAV_ITEMS.filter((item) =>
-    hasAnyPermission(auth, item.anyPermissions ?? [item.permission])
+  const visibleNavItems = CRM_NAV_ITEMS.filter(
+    (item) =>
+      item.allowAnyActiveMember ||
+      hasAnyPermission(auth, item.anyPermissions ?? [item.permission])
   );
   const canUseAi = hasPermission(auth, PERMISSIONS.AI_USE);
   const canManageTeam = hasPermission(auth, PERMISSIONS.TEAM_MANAGE);

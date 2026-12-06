@@ -1,6 +1,12 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   Bell,
@@ -11,6 +17,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  Loader2,
   Plus,
   Sparkles,
   User,
@@ -28,7 +35,10 @@ import {
   formatDateTimeInTimezone,
 } from "@/shared/lib/dates";
 import { InlineAlert } from "@/shared/ui";
-import { updateCalendarEventStatusAction } from "../actions";
+import {
+  getCalendarMonthEventsAction,
+  updateCalendarEventStatusAction,
+} from "../actions";
 import {
   buildMonthGrid,
   CALENDAR_EVENT_TYPE_META,
@@ -59,8 +69,16 @@ export function CalendarClientView({
   const router = useRouter();
   const [initialNowMs] = useState(() => Date.now());
   const [todayYear, todayMonth] = data.todayIso.split("-").map(Number);
-  const [viewYear, setViewYear] = useState(todayYear || 2026);
-  const [viewMonth, setViewMonth] = useState((todayMonth || 1) - 1);
+  const initialYear = todayYear || 2026;
+  const initialMonth = (todayMonth || 1) - 1;
+  const [viewYear, setViewYear] = useState(initialYear);
+  const [viewMonth, setViewMonth] = useState(initialMonth);
+  const [loadedMonthState, setLoadedMonthState] = useState<{
+    key: string;
+    baseEventsRef: CalendarEventViewItem[];
+    events: CalendarEventViewItem[];
+  } | null>(null);
+  const [isLoadingMonth, setIsLoadingMonth] = useState(false);
   const [selectedIsoDate, setSelectedIsoDate] = useState(data.todayIso);
   const [typeFilter, setTypeFilter] = useState<CalendarEventType | "all">(
     "all"
@@ -73,6 +91,50 @@ export function CalendarClientView({
     useState<CalendarEventViewItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isMutating, startTransition] = useTransition();
+  const loadSeqRef = useRef(0);
+
+  const loadMonthEvents = useCallback(
+    async (year: number, monthIndex: number) => {
+      const seq = ++loadSeqRef.current;
+      setIsLoadingMonth(true);
+      setError(null);
+      try {
+        const res = await getCalendarMonthEventsAction({ year, monthIndex });
+        if (seq !== loadSeqRef.current) return;
+        if (!res.ok || !res.data) {
+          setError(res.error ?? "No se pudieron cargar los eventos del mes.");
+          return;
+        }
+        setLoadedMonthState({
+          key: `${year}-${monthIndex}`,
+          baseEventsRef: data.events,
+          events: res.data,
+        });
+      } catch {
+        if (seq === loadSeqRef.current) {
+          setError("No se pudieron cargar los eventos del mes.");
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsLoadingMonth(false);
+        }
+      }
+    },
+    [data.events]
+  );
+
+  const currentMonthKey = `${viewYear}-${viewMonth}`;
+  const isInitialMonth = viewYear === initialYear && viewMonth === initialMonth;
+  const monthEvents = useMemo(() => {
+    if (
+      loadedMonthState &&
+      loadedMonthState.key === currentMonthKey &&
+      (!isInitialMonth || loadedMonthState.baseEventsRef === data.events)
+    ) {
+      return loadedMonthState.events;
+    }
+    return isInitialMonth ? data.events : [];
+  }, [loadedMonthState, currentMonthKey, isInitialMonth, data.events]);
 
   const monthCells = useMemo(
     () => buildMonthGrid(viewYear, viewMonth, data.todayIso),
@@ -80,11 +142,11 @@ export function CalendarClientView({
   );
 
   const filteredEvents = useMemo(() => {
-    return data.events.filter((ev) => {
+    return monthEvents.filter((ev) => {
       if (typeFilter !== "all" && ev.eventType !== typeFilter) return false;
       return true;
     });
-  }, [data.events, typeFilter]);
+  }, [monthEvents, typeFilter]);
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEventViewItem[]>();
@@ -106,36 +168,39 @@ export function CalendarClientView({
   );
 
   const upcomingCount = useMemo(() => {
-    return data.events.filter(
+    return monthEvents.filter(
       (ev) =>
         (ev.status === "scheduled" || ev.status === "confirmed") &&
         new Date(ev.startAt).getTime() >= initialNowMs
     ).length;
-  }, [data.events, initialNowMs]);
+  }, [monthEvents, initialNowMs]);
+
+  function navigateToMonth(nextYear: number, nextMonth: number) {
+    setViewYear(nextYear);
+    setViewMonth(nextMonth);
+    void loadMonthEvents(nextYear, nextMonth);
+  }
 
   function goPrevMonth() {
     if (viewMonth === 0) {
-      setViewYear((y) => y - 1);
-      setViewMonth(11);
+      navigateToMonth(viewYear - 1, 11);
     } else {
-      setViewMonth((m) => m - 1);
+      navigateToMonth(viewYear, viewMonth - 1);
     }
   }
 
   function goNextMonth() {
     if (viewMonth === 11) {
-      setViewYear((y) => y + 1);
-      setViewMonth(0);
+      navigateToMonth(viewYear + 1, 0);
     } else {
-      setViewMonth((m) => m + 1);
+      navigateToMonth(viewYear, viewMonth + 1);
     }
   }
 
   function goToday() {
     const [y, m] = data.todayIso.split("-").map(Number);
     if (y && m) {
-      setViewYear(y);
-      setViewMonth(m - 1);
+      navigateToMonth(y, m - 1);
     }
     setSelectedIsoDate(data.todayIso);
   }
@@ -153,6 +218,7 @@ export function CalendarClientView({
         return;
       }
       router.refresh();
+      void loadMonthEvents(viewYear, viewMonth);
     });
   }
 
@@ -213,8 +279,11 @@ export function CalendarClientView({
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <h2 className="min-w-[160px] text-center text-sm font-semibold text-zinc-950 dark:text-zinc-100">
+          <h2 className="inline-flex min-w-[160px] items-center justify-center gap-1.5 text-center text-sm font-semibold text-zinc-950 dark:text-zinc-100">
             {formatMonthHeadingEs(viewYear, viewMonth)}
+            {isLoadingMonth ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+            ) : null}
           </h2>
           <button
             type="button"
@@ -585,6 +654,7 @@ export function CalendarClientView({
           onClose={() => {
             setModalOpen(false);
             setEditingEvent(null);
+            void loadMonthEvents(viewYear, viewMonth);
           }}
         />
       ) : null}

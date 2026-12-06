@@ -1,11 +1,16 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  assertPermission,
+  hasAnyPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import type { FinancialStatus } from "./domain";
 import {
   createFinancialEntryRecord,
+  getFinancialEntryDocumentSignedUrl,
   updateFinancialEntryStatusRecord,
   uploadFinancialReceiptRecord,
 } from "./repository";
@@ -94,6 +99,7 @@ export async function updateFinancialEntryStatusAction(input: {
 
     revalidatePath("/billing");
     revalidatePath("/leases");
+    revalidatePath("/maintenance");
     revalidatePath("/");
     return { ok: true };
   } catch (error) {
@@ -149,6 +155,50 @@ export async function uploadFinancialReceiptAction(
         error instanceof Error
           ? error.message
           : "No se pudo subir el comprobante.",
+    };
+  }
+}
+
+export async function getFinancialEntryDocumentUrlAction(input: {
+  entryId: string;
+  kind: "receipt" | "settlement_pdf";
+}): Promise<{ ok: boolean; url?: string; error?: string }> {
+  const ctx = await getAuthContext();
+  if (
+    !hasAnyPermission(ctx, [PERMISSIONS.BILLING_READ, PERMISSIONS.BILLING_WRITE])
+  ) {
+    return {
+      ok: false,
+      error: "No tienes permisos para ver documentos de facturación.",
+    };
+  }
+
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      input.entryId
+    )
+  ) {
+    return { ok: false, error: "Identificador de movimiento inválido." };
+  }
+
+  if (input.kind !== "receipt" && input.kind !== "settlement_pdf") {
+    return { ok: false, error: "Tipo de documento inválido." };
+  }
+
+  try {
+    const url = await getFinancialEntryDocumentSignedUrl({
+      organizationId: ctx.organization.id,
+      entryId: input.entryId,
+      kind: input.kind,
+    });
+    return { ok: true, url };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo abrir el documento privado.",
     };
   }
 }

@@ -193,10 +193,12 @@ export async function generateOwnerSettlementAction(
       deductionsAmount: parsed.data.deductionsAmount,
       deductionsNote: parsed.data.deductionsNote || undefined,
       sendViaWhatsApp: parsed.data.sendViaWhatsApp,
+      settledWorkOrderIds: parsed.data.settledWorkOrderIds,
     });
 
     revalidatePath("/leases");
     revalidatePath("/billing");
+    revalidatePath("/maintenance");
     revalidatePath("/");
     return {
       ok: true,

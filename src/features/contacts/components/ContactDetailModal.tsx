@@ -105,13 +105,11 @@ const ENTRY_TYPE_LABELS: Record<string, string> = {
 };
 
 const DEAL_STAGE_LABELS: Record<string, string> = {
-  new_lead: "Nuevo lead",
   ai_qualified: "Calificado por IA",
-  visit_scheduled: "Visita pendiente",
-  proposal_sent: "Propuesta enviada",
+  visit_pending: "Visita pendiente",
   negotiation: "Negociación",
-  closed_won: "Cerrado ganado",
-  closed_lost: "Cerrado perdido",
+  reserved: "Reservado",
+  closed: "Cerrado",
 };
 
 const CONTRACT_STATUS_LABELS: Record<string, string> = {

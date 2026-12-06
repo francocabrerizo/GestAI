@@ -1,4 +1,23 @@
 import { z } from "zod";
+import { parseLocalizedMoneyInput } from "@/shared/lib/money";
+
+const localizedBudgetField = z
+  .union([z.number(), z.string()])
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === undefined || val === null) return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    const parsed = parseLocalizedMoneyInput(val);
+    if (parsed === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Ingresa un presupuesto válido mayor o igual a 0.",
+      });
+      return z.NEVER;
+    }
+    return parsed;
+  });
 
 export const contactRoleEnum = z.enum([
   "lead",
@@ -59,16 +78,8 @@ const contactBaseSchema = z
     status: contactStatusEnum.default("active"),
     sourceChannel: contactSourceChannelEnum.default("manual"),
     assignedTo: z.string().uuid().nullable().optional().or(z.literal("")),
-    budgetMin: z
-      .number()
-      .min(0, "El presupuesto no puede ser negativo.")
-      .nullable()
-      .optional(),
-    budgetMax: z
-      .number()
-      .min(0, "El presupuesto no puede ser negativo.")
-      .nullable()
-      .optional(),
+    budgetMin: localizedBudgetField,
+    budgetMax: localizedBudgetField,
     currency: z.enum(["USD", "ARS"]).default("USD"),
     tags: z.array(z.string().trim().min(1).max(32)).default([]),
     notes: z.string().trim().max(2000).optional().or(z.literal("")),

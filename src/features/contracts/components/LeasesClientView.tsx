@@ -98,6 +98,9 @@ export function LeasesClientView({ data, canUseAi }: LeasesClientViewProps) {
   const [settlementRent, setSettlementRent] = useState("");
   const [settlementCommPct, setSettlementCommPct] = useState("5");
   const [settlementDeductions, setSettlementDeductions] = useState("0");
+  const [settlementWorkOrderIds, setSettlementWorkOrderIds] = useState<
+    string[]
+  >([]);
   const [settlementNote, setSettlementNote] = useState("");
   const [settlementSendWa, setSettlementSendWa] = useState(true);
 
@@ -208,6 +211,7 @@ export function LeasesClientView({ data, canUseAi }: LeasesClientViewProps) {
     setSettlementRent(String(contract.monthlyRent));
     setSettlementCommPct(String(contract.ownerCommissionPct));
     setSettlementDeductions(String(contract.pendingOwnerMaintenanceTotal || 0));
+    setSettlementWorkOrderIds(contract.pendingOwnerMaintenanceWorkOrderIds);
     setSettlementNote(
       contract.pendingOwnerMaintenanceTotal > 0
         ? "Órdenes de mantenimiento a cargo propietario"
@@ -315,6 +319,8 @@ export function LeasesClientView({ data, canUseAi }: LeasesClientViewProps) {
         deductionsAmount: settlementDeductions,
         deductionsNote: settlementNote,
         sendViaWhatsApp: settlementSendWa,
+        settledWorkOrderIds:
+          Number(settlementDeductions) > 0 ? settlementWorkOrderIds : [],
       });
 
       if (!res.ok || !res.data) {

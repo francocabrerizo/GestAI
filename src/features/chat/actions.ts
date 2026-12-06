@@ -1,13 +1,24 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  assertPermission,
+  hasAnyPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
-import type { ChatAiMode, ChatMessageItem } from "./domain";
+import type {
+  ChatAiMode,
+  ChatConversationItem,
+  ChatMessageItem,
+} from "./domain";
 import {
   assignConversationAgentRecord,
   createChannelConnectionRecord,
   createConversationRecord,
+  getChatLiveInboxSnapshot,
+  getChatMessageMediaSignedUrl,
+  markConversationReadRecord,
   scheduleVisitFromConversationRecord,
   sendConversationMessageRecord,
   toggleConversationAiModeRecord,
@@ -293,6 +304,100 @@ export async function updateChannelConnectionStatusAction(input: {
         error instanceof Error
           ? error.message
           : "No se pudo cambiar el estado del canal.",
+    };
+  }
+}
+
+export async function refreshChatInboxAction(input?: {
+  activeConversationId?: string | null;
+}): Promise<
+  ChatActionResult<{
+    conversations: ChatConversationItem[];
+    activeMessages: ChatMessageItem[] | null;
+  }>
+> {
+  const ctx = await getAuthContext();
+  if (!hasAnyPermission(ctx, [PERMISSIONS.CHAT_READ, PERMISSIONS.CHAT_WRITE])) {
+    return { ok: false, error: "Sin permisos para consultar el Inbox." };
+  }
+
+  const activeId =
+    input?.activeConversationId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      input.activeConversationId
+    )
+      ? input.activeConversationId
+      : null;
+
+  try {
+    const snapshot = await getChatLiveInboxSnapshot({
+      organizationId: ctx.organization.id,
+      activeConversationId: activeId,
+    });
+    return { ok: true, data: snapshot };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar el Inbox.",
+    };
+  }
+}
+
+export async function markConversationReadAction(
+  conversationId: string
+): Promise<ChatActionResult> {
+  const ctx = await getAuthContext();
+  if (!hasAnyPermission(ctx, [PERMISSIONS.CHAT_READ, PERMISSIONS.CHAT_WRITE])) {
+    return { ok: false, error: "Sin permisos." };
+  }
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      conversationId
+    )
+  ) {
+    return { ok: false, error: "Conversación inválida." };
+  }
+
+  try {
+    await markConversationReadRecord({
+      organizationId: ctx.organization.id,
+      conversationId,
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "No se pudo marcar como leída." };
+  }
+}
+
+export async function getChatMessageMediaUrlAction(
+  messageId: string
+): Promise<ChatActionResult<{ url: string }>> {
+  const ctx = await getAuthContext();
+  if (!hasAnyPermission(ctx, [PERMISSIONS.CHAT_READ, PERMISSIONS.CHAT_WRITE])) {
+    return { ok: false, error: "Sin permisos para ver adjuntos." };
+  }
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      messageId
+    )
+  ) {
+    return { ok: false, error: "Mensaje inválido." };
+  }
+
+  try {
+    const url = await getChatMessageMediaSignedUrl({
+      organizationId: ctx.organization.id,
+      messageId,
+    });
+    return { ok: true, data: { url } };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error ? error.message : "No se pudo abrir el adjunto.",
     };
   }
 }

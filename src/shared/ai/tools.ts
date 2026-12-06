@@ -1,6 +1,13 @@
 import { generateText, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import { recordAuditLog } from "@/shared/audit";
+import {
+  hasAnyPermission,
+  hasPermission,
+  PERMISSIONS,
+  type PermissionKey,
+  type PermissionSubject,
+} from "@/shared/auth/permissions";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
 import type { AiActionProposalRow, NonNullJson } from "@/shared/db/types";
 import {
@@ -17,12 +24,85 @@ import {
 } from "@/features/ai-copilot/domain";
 import { getLlmConfigStatus, resolveLanguageModel } from "./provider";
 
+export type AiQueryEntity =
+  | "properties"
+  | "contacts"
+  | "deals"
+  | "contracts"
+  | "financial_entries"
+  | "team";
+
+export const AI_QUERY_ENTITY_LABELS: Record<AiQueryEntity, string> = {
+  properties: "Propiedades",
+  contacts: "Contactos",
+  deals: "Embudo comercial",
+  contracts: "Alquileres y contratos",
+  financial_entries: "Facturación y caja",
+  team: "Mi equipo",
+};
+
+export const AI_QUERY_ENTITY_PERMISSIONS: Record<
+  AiQueryEntity,
+  readonly PermissionKey[]
+> = {
+  properties: [PERMISSIONS.PROPERTIES_READ, PERMISSIONS.PROPERTIES_WRITE],
+  contacts: [PERMISSIONS.CONTACTS_READ, PERMISSIONS.CONTACTS_WRITE],
+  deals: [PERMISSIONS.DEALS_READ, PERMISSIONS.DEALS_WRITE],
+  contracts: [PERMISSIONS.LEASES_READ, PERMISSIONS.LEASES_WRITE],
+  financial_entries: [PERMISSIONS.BILLING_READ, PERMISSIONS.BILLING_WRITE],
+  team: [PERMISSIONS.TEAM_MANAGE],
+};
+
+export function canAccessAiQueryEntity(
+  subject: PermissionSubject,
+  entity: AiQueryEntity
+): boolean {
+  if (entity === "team") {
+    return (
+      hasPermission(subject, PERMISSIONS.TEAM_MANAGE) ||
+      subject.permissions.includes("team:read")
+    );
+  }
+  return hasAnyPermission(subject, AI_QUERY_ENTITY_PERMISSIONS[entity]);
+}
+
+export function canAccessAiChatRead(subject: PermissionSubject): boolean {
+  return hasAnyPermission(subject, [
+    PERMISSIONS.CHAT_READ,
+    PERMISSIONS.CHAT_WRITE,
+  ]);
+}
+
+export function canAccessAiAction(
+  subject: PermissionSubject,
+  action:
+    | "propose_calendar_event"
+    | "propose_task_or_schedule"
+    | "propose_property"
+    | "propose_contact"
+    | "propose_human_takeover"
+): boolean {
+  switch (action) {
+    case "propose_calendar_event":
+      return hasPermission(subject, PERMISSIONS.CALENDAR_WRITE);
+    case "propose_task_or_schedule":
+      return hasPermission(subject, PERMISSIONS.DASHBOARD_READ);
+    case "propose_property":
+      return hasPermission(subject, PERMISSIONS.PROPERTIES_WRITE);
+    case "propose_contact":
+      return hasPermission(subject, PERMISSIONS.CONTACTS_WRITE);
+    case "propose_human_takeover":
+      return hasPermission(subject, PERMISSIONS.CHAT_WRITE);
+  }
+}
+
 export interface CopilotTurnInput {
   organizationId: string;
   organizationName: string;
   timezone: string;
   userId: string;
   userName: string;
+  permissionSubject: PermissionSubject;
   pathname: string;
   prompt: string;
 }
@@ -100,22 +180,29 @@ async function insertProposal(params: {
 
 /**
  * Construye las 6 herramientas oficiales de Gest AI estrictamente bajo RLS
- * (filtradas por el `organizationId` de la sesión activa).
+ * y RBAC por módulo (validando permisos reales del usuario antes de leer o proponer).
  * Ninguna herramienta muta tablas de negocio directamente: toda escritura
  * se registra en `ai_action_proposals` para confirmación humana explícita.
  */
-function buildGestAiTools(params: {
+export function buildGestAiTools(params: {
   organizationId: string;
   userId: string;
+  permissionSubject: PermissionSubject;
   pathname: string;
   timezone: string;
   createdProposals: AiActionProposalRow[];
+  getSupabaseClient?: typeof createServerSupabaseClient;
+  insertProposalFn?: typeof insertProposal;
 }) {
+  const getClient = params.getSupabaseClient ?? createServerSupabaseClient;
+  const createProposal = params.insertProposalFn ?? insertProposal;
+  const { permissionSubject } = params;
+
   return {
     // TOOL 1: Consultar propiedades, contactos, contratos, cobranzas y equipo
     queryCrmData: tool({
       description:
-        "Consulta datos reales de la inmobiliaria (propiedades, contactos, oportunidades/embudo, contratos de alquiler, movimientos financieros o miembros del equipo) respetando RLS.",
+        "Consulta datos reales de la inmobiliaria (propiedades, contactos, oportunidades/embudo, contratos de alquiler, movimientos financieros o miembros del equipo) respetando RLS y permisos RBAC por módulo.",
       inputSchema: z.object({
         entity: z.enum([
           "properties",
@@ -129,7 +216,17 @@ function buildGestAiTools(params: {
         limit: z.number().int().min(1).max(20).optional().default(10),
       }),
       execute: async ({ entity, search, limit }) => {
-        const supabase = await createServerSupabaseClient();
+        if (!canAccessAiQueryEntity(permissionSubject, entity)) {
+          return {
+            allowed: false,
+            entity,
+            count: 0,
+            items: [],
+            message: `Acceso denegado: tu rol no cuenta con permisos para consultar ${AI_QUERY_ENTITY_LABELS[entity]}.`,
+          };
+        }
+
+        const supabase = await getClient();
         const term = search?.trim().toLowerCase() ?? "";
 
         if (entity === "properties") {
@@ -149,7 +246,7 @@ function buildGestAiTools(params: {
                 .toLowerCase()
                 .includes(term)
           );
-          return { count: rows.length, items: rows.slice(0, limit) };
+          return { allowed: true, count: rows.length, items: rows.slice(0, limit) };
         }
 
         if (entity === "contacts") {
@@ -169,7 +266,7 @@ function buildGestAiTools(params: {
                 .toLowerCase()
                 .includes(term)
           );
-          return { count: rows.length, items: rows.slice(0, limit) };
+          return { allowed: true, count: rows.length, items: rows.slice(0, limit) };
         }
 
         if (entity === "deals") {
@@ -189,7 +286,7 @@ function buildGestAiTools(params: {
                 .toLowerCase()
                 .includes(term)
           );
-          return { count: rows.length, items: rows.slice(0, limit) };
+          return { allowed: true, count: rows.length, items: rows.slice(0, limit) };
         }
 
         if (entity === "contracts") {
@@ -202,7 +299,7 @@ function buildGestAiTools(params: {
             .is("deleted_at", null)
             .order("end_date", { ascending: true })
             .limit(limit);
-          return { count: (data ?? []).length, items: data ?? [] };
+          return { allowed: true, count: (data ?? []).length, items: data ?? [] };
         }
 
         if (entity === "financial_entries") {
@@ -214,7 +311,7 @@ function buildGestAiTools(params: {
             .eq("organization_id", params.organizationId)
             .order("created_at", { ascending: false })
             .limit(limit);
-          return { count: (data ?? []).length, items: data ?? [] };
+          return { allowed: true, count: (data ?? []).length, items: data ?? [] };
         }
 
         // team
@@ -226,7 +323,7 @@ function buildGestAiTools(params: {
           .eq("organization_id", params.organizationId)
           .eq("is_active", true)
           .limit(limit);
-        return { count: (data ?? []).length, items: data ?? [] };
+        return { allowed: true, count: (data ?? []).length, items: data ?? [] };
       },
     }),
 
@@ -238,7 +335,16 @@ function buildGestAiTools(params: {
         query: z.string().describe("Nombre del contacto o tema a buscar"),
       }),
       execute: async ({ query }) => {
-        const supabase = await createServerSupabaseClient();
+        if (!canAccessAiChatRead(permissionSubject)) {
+          return {
+            allowed: false,
+            found: false,
+            message:
+              "Acceso denegado: tu rol no cuenta con permisos para consultar el Inbox Multicanal.",
+          };
+        }
+
+        const supabase = await getClient();
         const needle = query.trim().toLowerCase();
 
         const { data: conversations } = await supabase
@@ -263,6 +369,7 @@ function buildGestAiTools(params: {
         const top = matched[0];
         if (!top) {
           return {
+            allowed: true,
             found: false,
             message: "No se encontraron conversaciones que coincidan.",
           };
@@ -277,6 +384,7 @@ function buildGestAiTools(params: {
           .limit(12);
 
         return {
+          allowed: true,
           found: true,
           conversation: top,
           recentMessages: (msgs ?? []).reverse(),
@@ -305,7 +413,16 @@ function buildGestAiTools(params: {
         contactId: z.string().uuid().optional(),
       }),
       execute: async (input) => {
-        const supabase = await createServerSupabaseClient();
+        if (!canAccessAiAction(permissionSubject, "propose_calendar_event")) {
+          return {
+            allowed: false,
+            status: "denied",
+            message:
+              "Acceso denegado: tu rol no cuenta con permiso de escritura en Calendario.",
+          };
+        }
+
+        const supabase = await getClient();
         const { data: conflictRows } = await supabase
           .from("calendar_events")
           .select("id, title, start_at, end_at")
@@ -323,7 +440,7 @@ function buildGestAiTools(params: {
           timezone: params.timezone,
         });
 
-        const proposal = await insertProposal({
+        const proposal = await createProposal({
           organizationId: params.organizationId,
           userId: params.userId,
           actionType: "create_calendar_event",
@@ -353,6 +470,7 @@ function buildGestAiTools(params: {
 
         params.createdProposals.push(proposal);
         return {
+          allowed: true,
           proposalId: proposal.id,
           conflictsCount: conflicts.length,
           status: "pending_human_approval",
@@ -378,8 +496,17 @@ function buildGestAiTools(params: {
           .optional(),
       }),
       execute: async (input) => {
+        if (!canAccessAiAction(permissionSubject, "propose_task_or_schedule")) {
+          return {
+            allowed: false,
+            status: "denied",
+            message:
+              "Acceso denegado: tu rol no cuenta con permiso sobre el Dashboard operativo.",
+          };
+        }
+
         if (input.target === "task") {
-          const proposal = await insertProposal({
+          const proposal = await createProposal({
             organizationId: params.organizationId,
             userId: params.userId,
             actionType: "create_task",
@@ -395,11 +522,15 @@ function buildGestAiTools(params: {
             },
           });
           params.createdProposals.push(proposal);
-          return { proposalId: proposal.id, status: "pending_human_approval" };
+          return {
+            allowed: true,
+            proposalId: proposal.id,
+            status: "pending_human_approval",
+          };
         }
 
         const today = getOrgTodayIsoDate(params.timezone);
-        const proposal = await insertProposal({
+        const proposal = await createProposal({
           organizationId: params.organizationId,
           userId: params.userId,
           actionType: "add_daily_schedule_item",
@@ -418,7 +549,11 @@ function buildGestAiTools(params: {
           },
         });
         params.createdProposals.push(proposal);
-        return { proposalId: proposal.id, status: "pending_human_approval" };
+        return {
+          allowed: true,
+          proposalId: proposal.id,
+          status: "pending_human_approval",
+        };
       },
     }),
 
@@ -445,7 +580,16 @@ function buildGestAiTools(params: {
       }),
       execute: async (input) => {
         if (input.recordType === "property") {
-          const proposal = await insertProposal({
+          if (!canAccessAiAction(permissionSubject, "propose_property")) {
+            return {
+              allowed: false,
+              status: "denied",
+              message:
+                "Acceso denegado: tu rol no cuenta con permiso de escritura en Propiedades.",
+            };
+          }
+
+          const proposal = await createProposal({
             organizationId: params.organizationId,
             userId: params.userId,
             actionType: "create_property",
@@ -465,10 +609,23 @@ function buildGestAiTools(params: {
             },
           });
           params.createdProposals.push(proposal);
-          return { proposalId: proposal.id, status: "pending_human_approval" };
+          return {
+            allowed: true,
+            proposalId: proposal.id,
+            status: "pending_human_approval",
+          };
         }
 
-        const proposal = await insertProposal({
+        if (!canAccessAiAction(permissionSubject, "propose_contact")) {
+          return {
+            allowed: false,
+            status: "denied",
+            message:
+              "Acceso denegado: tu rol no cuenta con permiso de escritura en Contactos.",
+          };
+        }
+
+        const proposal = await createProposal({
           organizationId: params.organizationId,
           userId: params.userId,
           actionType: "create_contact",
@@ -487,7 +644,11 @@ function buildGestAiTools(params: {
           },
         });
         params.createdProposals.push(proposal);
-        return { proposalId: proposal.id, status: "pending_human_approval" };
+        return {
+          allowed: true,
+          proposalId: proposal.id,
+          status: "pending_human_approval",
+        };
       },
     }),
 
@@ -500,7 +661,16 @@ function buildGestAiTools(params: {
         reason: z.string().min(3),
       }),
       execute: async ({ conversationId, reason }) => {
-        const proposal = await insertProposal({
+        if (!canAccessAiAction(permissionSubject, "propose_human_takeover")) {
+          return {
+            allowed: false,
+            status: "denied",
+            message:
+              "Acceso denegado: tu rol no cuenta con permiso de escritura en el Inbox Multicanal.",
+          };
+        }
+
+        const proposal = await createProposal({
           organizationId: params.organizationId,
           userId: params.userId,
           conversationId,
@@ -516,7 +686,11 @@ function buildGestAiTools(params: {
           },
         });
         params.createdProposals.push(proposal);
-        return { proposalId: proposal.id, status: "pending_human_approval" };
+        return {
+          allowed: true,
+          proposalId: proposal.id,
+          status: "pending_human_approval",
+        };
       },
     }),
   };
@@ -534,63 +708,104 @@ async function runDeterministicRlsFallback(
   const supabase = await createServerSupabaseClient();
   const lower = input.prompt.toLowerCase();
   const createdProposals: AiActionProposalRow[] = [];
+  const subject = input.permissionSubject;
 
-  // Consultas de lectura directa (propiedades, embudo, alquileres, equipo, chat)
+  // Consultas de lectura directa respetando RBAC por módulo
   const isReadOnlyQuestion =
-    /cuant|cuánt|resum|analiz|disponib|cartera|propiedad|contrato|embudo|alquiler|equipo|chat|quién|quien|cuál|cual/.test(
+    /cuant|cuánt|resum|analiz|disponib|cartera|propiedad|contrato|embudo|alquiler|equipo|chat|factur|caja|quién|quien|cuál|cual/.test(
       lower
     ) && !/agend|program|sumar al cronograma|crear tarea|nueva tarea/.test(lower);
 
   if (isReadOnlyQuestion) {
+    const allowProps = canAccessAiQueryEntity(subject, "properties");
+    const allowDeals = canAccessAiQueryEntity(subject, "deals");
+    const allowContracts = canAccessAiQueryEntity(subject, "contracts");
+    const allowTeam = canAccessAiQueryEntity(subject, "team");
+    const allowChat = canAccessAiChatRead(subject);
+
     const [propsRes, dealsRes, contractsRes, membersRes, convsRes] =
       await Promise.all([
-        supabase
-          .from("properties")
-          .select("id, category", { count: "exact" })
-          .eq("organization_id", input.organizationId)
-          .is("deleted_at", null),
-        supabase
-          .from("deals")
-          .select("id, stage, assigned_to")
-          .eq("organization_id", input.organizationId)
-          .is("deleted_at", null),
-        supabase
-          .from("contracts")
-          .select("id, status, monthly_rent, currency")
-          .eq("organization_id", input.organizationId)
-          .is("deleted_at", null),
-        supabase
-          .from("organization_members")
-          .select("id, rating_avg, users(full_name)")
-          .eq("organization_id", input.organizationId)
-          .eq("is_active", true),
-        supabase
-          .from("conversations")
-          .select("id, ai_mode, unread_count")
-          .eq("organization_id", input.organizationId)
-          .eq("status", "open"),
+        allowProps
+          ? supabase
+              .from("properties")
+              .select("id, category", { count: "exact" })
+              .eq("organization_id", input.organizationId)
+              .is("deleted_at", null)
+          : Promise.resolve(null),
+        allowDeals
+          ? supabase
+              .from("deals")
+              .select("id, stage, assigned_to")
+              .eq("organization_id", input.organizationId)
+              .is("deleted_at", null)
+          : Promise.resolve(null),
+        allowContracts
+          ? supabase
+              .from("contracts")
+              .select("id, status, monthly_rent, currency")
+              .eq("organization_id", input.organizationId)
+              .is("deleted_at", null)
+          : Promise.resolve(null),
+        allowTeam
+          ? supabase
+              .from("organization_members")
+              .select("id, rating_avg, users(full_name)")
+              .eq("organization_id", input.organizationId)
+              .eq("is_active", true)
+          : Promise.resolve(null),
+        allowChat
+          ? supabase
+              .from("conversations")
+              .select("id, ai_mode, unread_count")
+              .eq("organization_id", input.organizationId)
+              .eq("status", "open")
+          : Promise.resolve(null),
       ]);
 
-    const deals = dealsRes.data ?? [];
-    const unassignedDeals = deals.filter((d) => !d.assigned_to).length;
-    const activeContracts = (contractsRes.data ?? []).filter(
-      (c) => c.status === "active" || c.status === "expiring"
-    );
-    const openConvs = convsRes.data ?? [];
-
-    const summary = [
+    const lines: string[] = [
       `Resumen real de ${input.organizationName} (desde ${getRouteContextLabel(input.pathname)}):`,
-      `• Propiedades activas: ${propsRes.count ?? 0}`,
-      `• Oportunidades en embudo: ${deals.length} (${unassignedDeals} sin asignar)`,
-      `• Contratos de alquiler vigentes: ${activeContracts.length}`,
-      `• Miembros activos del equipo: ${(membersRes.data ?? []).length}`,
-      `• Conversaciones abiertas en Inbox: ${openConvs.length}`,
-      ``,
-      `Nota: LLM_API_KEY no está configurada aún en servidor (${config.provider}/${config.model}). Configúrala en .env.local para respuestas conversacionales abiertas con las 6 tools.`,
-    ].join("\n");
+    ];
+
+    if (allowProps && propsRes) {
+      lines.push(`• Propiedades activas: ${propsRes.count ?? 0}`);
+    }
+    if (allowDeals && dealsRes) {
+      const deals = dealsRes.data ?? [];
+      const unassignedDeals = deals.filter((d) => !d.assigned_to).length;
+      lines.push(
+        `• Oportunidades en embudo: ${deals.length} (${unassignedDeals} sin asignar)`
+      );
+    }
+    if (allowContracts && contractsRes) {
+      const activeContracts = (contractsRes.data ?? []).filter(
+        (c) => c.status === "active" || c.status === "expiring"
+      );
+      lines.push(`• Contratos de alquiler vigentes: ${activeContracts.length}`);
+    }
+    if (allowTeam && membersRes) {
+      lines.push(
+        `• Miembros activos del equipo: ${(membersRes.data ?? []).length}`
+      );
+    }
+    if (allowChat && convsRes) {
+      lines.push(
+        `• Conversaciones abiertas en Inbox: ${(convsRes.data ?? []).length}`
+      );
+    }
+
+    if (lines.length === 1) {
+      lines.push(
+        "• Tu rol actual no cuenta con permisos de lectura habilitados para los módulos consultados."
+      );
+    }
+
+    lines.push(
+      "",
+      `Nota: LLM_API_KEY no está configurada aún en servidor (${config.provider}/${config.model}). Configúrala en .env.local para respuestas conversacionales abiertas con las 6 tools.`
+    );
 
     return {
-      answer: summary,
+      answer: lines.join("\n"),
       createdProposals,
       usedLlm: false,
       provider: config.provider,
@@ -600,6 +815,17 @@ async function runDeterministicRlsFallback(
 
   // Crear tarea explícita
   if (/crear tarea|nueva tarea|asignar tarea|recordarme/.test(lower)) {
+    if (!canAccessAiAction(subject, "propose_task_or_schedule")) {
+      return {
+        answer:
+          "Tu rol no cuenta con permisos para proponer tareas operativas en el Dashboard.",
+        createdProposals,
+        usedLlm: false,
+        provider: config.provider,
+        model: config.model,
+      };
+    }
+
     const cleanTitle = input.prompt
       .replace(/^(crear tarea|nueva tarea|asignar tarea|recordarme)\s*:?\s*/i, "")
       .trim();
@@ -635,6 +861,17 @@ async function runDeterministicRlsFallback(
 
   // Alta guiada de propiedad o contacto
   if (/nueva propiedad|cargar propiedad|alta de propiedad|registrar propiedad/.test(lower)) {
+    if (!canAccessAiAction(subject, "propose_property")) {
+      return {
+        answer:
+          "Tu rol no cuenta con permiso de escritura en Propiedades para proponer altas.",
+        createdProposals,
+        usedLlm: false,
+        provider: config.provider,
+        model: config.model,
+      };
+    }
+
     const title = input.prompt
       .replace(/.*?(propiedad)\s*:?\s*/i, "")
       .trim() || "Nueva propiedad asistida";
@@ -670,6 +907,17 @@ async function runDeterministicRlsFallback(
   }
 
   if (/nuevo contacto|registrar contacto|alta de contacto/.test(lower)) {
+    if (!canAccessAiAction(subject, "propose_contact")) {
+      return {
+        answer:
+          "Tu rol no cuenta con permiso de escritura en Contactos para proponer altas.",
+        createdProposals,
+        usedLlm: false,
+        provider: config.provider,
+        model: config.model,
+      };
+    }
+
     const name =
       input.prompt.replace(/.*?(contacto)\s*:?\s*/i, "").trim() ||
       "Nuevo contacto";
@@ -706,6 +954,17 @@ async function runDeterministicRlsFallback(
   const tz = input.timezone || DEFAULT_TIMEZONE;
   const intent = parseSchedulingPrompt(input.prompt, input.pathname, tz);
   if (intent.actionType === "add_daily_schedule_item") {
+    if (!canAccessAiAction(subject, "propose_task_or_schedule")) {
+      return {
+        answer:
+          "Tu rol no cuenta con permisos para proponer ítems en el Cronograma diario.",
+        createdProposals,
+        usedLlm: false,
+        provider: config.provider,
+        model: config.model,
+      };
+    }
+
     const proposal = await insertProposal({
       organizationId: input.organizationId,
       userId: input.userId,
@@ -725,6 +984,17 @@ async function runDeterministicRlsFallback(
     createdProposals.push(proposal);
     return {
       answer: proposal.reasoning ?? "Propuesta de cronograma creada.",
+      createdProposals,
+      usedLlm: false,
+      provider: config.provider,
+      model: config.model,
+    };
+  }
+
+  if (!canAccessAiAction(subject, "propose_calendar_event")) {
+    return {
+      answer:
+        "Tu rol no cuenta con permiso de escritura en Calendario para proponer visitas o eventos.",
       createdProposals,
       usedLlm: false,
       provider: config.provider,
@@ -801,6 +1071,7 @@ export async function runGestAiCopilotTurn(
   const tools = buildGestAiTools({
     organizationId: input.organizationId,
     userId: input.userId,
+    permissionSubject: input.permissionSubject,
     pathname: input.pathname,
     timezone: tz,
     createdProposals,
@@ -817,7 +1088,8 @@ export async function runGestAiCopilotTurn(
     `1. Nunca inventes datos ni cifras: usa siempre tus herramientas (queryCrmData, summarizeLeadContext) para consultar PostgreSQL real.`,
     `2. Nunca prometas que ya guardaste una visita, tarea, propiedad o contacto directamente: toda escritura pasa por una propuesta aprobable (` +
       `proposeCalendarEvent, proposeTaskOrSchedule, proposeCrmRecord, proposeHumanTakeover) que el usuario confirma con un clic.`,
-    `3. Responde de forma concisa y accionable.`,
+    `3. Respeta estrictamente los permisos RBAC del usuario: si una herramienta devuelve allowed: false, explica con transparencia que su rol no tiene acceso a ese módulo sin especular datos restringidos.`,
+    `4. Responde de forma concisa y accionable.`,
   ].join("\n");
 
   try {

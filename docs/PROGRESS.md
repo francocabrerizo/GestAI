@@ -1,6 +1,6 @@
 # Progreso del Proyecto — Gest
 
-- **Fase actual:** **Gest v1 COMPLETADO + Hardening + Revisión QA + Rediseño UX/UI v2 Etapa A y Etapa B Pantallas 1–2 (`/properties`, `/contacts`) 100% VERIFICADOS** (0 errores en `vitest`, `tsc`, `lint` y `build`)
+- **Fase actual:** **Gest v1 COMPLETADO + Hardening + Revisión QA + Rediseño UX/UI v2 Etapa A y Etapa B Pantallas 1–2 (`/properties`, `/contacts`) + Sprint Quirúrgico de Horizonte 0 100% VERIFICADOS** (0 errores en `vitest`, `tsc`, `lint` y `build`)
 - **Fases completadas:**
   - **Paso 0 — Bugfix `Date.now()` en Next.js 16.5:** Desactivados `cacheComponents` y `partialPrefetching` en `next.config.ts` para renderizado dinámico por sesión (`ƒ`) en el árbol `(crm)`. Verificado con `tsc` y `build` (0 errores).
   - **Fase 1 — Migraciones oficiales con Supabase CLI (25 tablas + RLS endurecido + Storage privado + Tipos):**
@@ -62,11 +62,20 @@
     - Creado `ContactDetailModal.tsx` (ventana emergente con carga de foto, pestañas integradas *Ficha y pagos* / *Historial* sin apilar modales, copia en 1 clic con Toasts, propiedades y contratos vinculados, estado/responsable rápido en 0 ms optimista y RBAC estricto para `chat:write` y `contacts:write`).
     - Rediseñado `ContactFormModal.tsx` a asistente guiado de 3 pasos con creación rápida desde Paso 1 o Paso 2, chips de etiquetas, normalización automática de WhatsApp sin campos técnicos y lenguaje 100% humano; rediseñado `ContactsClientView.tsx` con contadores en vivo (desktop y móvil), atajo `/`, orden por próximo pago, Optimistic UI en 0 ms y ergonomía PWA móvil (`pb-24`).
     - Verificado con `npx vitest run` (31/31), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores, 23/23 rutas standalone).
+  - **Sprint Quirúrgico — Horizonte 0 (Estabilización Financiera, Seguridad IA/SSRF, Operación en Vivo y Riesgos Menores):**
+    - Aplicada micro-migración aditiva `supabase/migrations/20261205234223_add_work_order_settlement_link.sql` en Supabase Cloud (`knhfoigpqouxlhtpwkjg`) vía `npx supabase db push --remote --yes` y regenerados los tipos en `src/shared/db/database.generated.ts` (`work_orders.settled_in_entry_id`).
+    - **Contabilidad sin doble conteo (`contracts/repository.ts`, `billing/domain.ts`, `billing/domain.test.ts`):** Eliminada la inserción redundante de `commission_income` al liquidar alquileres (convención única: `rent_income` − `owner_settlement(net)` − `maintenance_expense` = exactamente `1×` comisión retenida) con protección hacia atrás ante asientos históricos legados y cobertura unitaria del caso `$1.000.000` / `5%` / `$40.000` -> `$50.000` netos.
+    - **Mantenimiento liquidable exacto por IDs y moneda (`contracts/repository.ts`, `billing/repository.ts`, `LeasesClientView.tsx`):** `pendingOwnerMaintenanceTotal` filtra únicamente órdenes `completed`, `charged_to = 'owner'`, `settled_in_entry_id IS NULL` y misma moneda; al liquidar marca únicamente el listado exacto `settledWorkOrderIds` (y al anular una liquidación en `/billing` libera `settled_in_entry_id = NULL`).
+    - **Cierre de fuga RBAC en Gest AI (`shared/ai/tools.ts`, `ai-copilot/actions.ts`, `shared/ai/tools.test.ts`):** Validación granular de permisos por módulo en las 6 tools y en `runDeterministicRlsFallback` antes de consultar o proponer acciones.
+    - **Fin de techos `LIMIT` ascendentes + actualización en vivo liviana + Chat interno para todo el equipo:** `/team` desacoplado de `team:manage` para cualquier miembro activo (ocultando controles gerenciales de roles/miembros a no-managers), mensajes en `/team` y `/chat` ordenados `DESC` + revertidos con polling cada 10 s solo con pestaña visible y limpieza de `unread_count`, y `/calendar` acotado a ventana mensual visible (±7 días) con carga dinámica al cambiar de mes.
+    - **Webhook Zernio multimedia/recibos + SSRF endurecido + Contactos & Facturación:** `src/shared/lib/safe-remote-fetch.ts` (HTTPS puerto 443, bloqueo DNS/IP privado IPv4/IPv6/IMDS/CGNAT, validación hop-by-hop de redirecciones y tope por stream/MIME) aplicado en `n8n/properties` y Zernio; webhook `/api/webhooks/zernio` ahora procesa imágenes/PDFs/audios (`media_storage_path` en `gestai-assets`) y recibos `delivered`/`read` con HTTP `200` idempotente; `parseLocalizedMoneyInput` centralizado en `src/shared/lib/money.ts` y aplicado a presupuestos de Contactos; `DEAL_STAGE_LABELS` sincronizado al enum real; KPIs de `/billing` calculados sin tope de 300 filas y firmado bajo demanda (0 N+1 Storage).
+    - Verificado con `npx vitest run` (54/54 tests en 8 suites), `npx tsc --noEmit` (0 errores), `npm run lint` (0 errores) y `npm run build` (0 errores).
 - **Migraciones aplicadas vía Supabase CLI:**
   - `20261203152000_gestai_v1_schema_rls.sql`
+  - `20261205234223_add_work_order_settlement_link.sql`
 - **Estado de simulaciones / pendientes (cero mock data — solo credenciales externas opcionales para activar integraciones de terceros):**
   - **Zernio:** Cargar `ZERNIO_API_KEY`, `ZERNIO_WEBHOOK_SECRET` (y `GENERIC_WEBHOOK_SECRET`) para entrega real en WhatsApp/IG/Messenger y webhooks entrantes.
   - **LLM (Gest AI):** Cargar `LLM_API_KEY` (`LLM_PROVIDER=gemini|openai`, `LLM_MODEL`) para habilitar el modelo conversacional completo sobre las 6 tools RLS (sin esta clave opera en modo local real sobre PostgreSQL).
   - **Cron VPS:** Configurar `CRON_SECRET` y tareas HTTP hacia `/api/cron/reminders-24h` y `/api/cron/tenant-surveys`.
   - **Web Push PWA:** Cargar `NEXT_PUBLIC_VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` para activar suscripciones Web Push en producción HTTPS.
-- **Próximo paso:** Validación de **Contactos (`/contacts`)** en navegador por el Product Owner antes de avanzar a **Etapa B · Pantalla 3: Mi equipo (`/team`)**.
+- **Próximo paso:** Retomar **Etapa B · Pantalla 3: Mi equipo (`/team`)** o priorizar módulos de **Horizonte 1** según indicación del Product Owner.

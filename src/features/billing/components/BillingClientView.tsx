@@ -21,6 +21,7 @@ import { formatMoney } from "@/shared/lib/format";
 import { ConfirmDialog, EmptyState, InlineAlert, Modal } from "@/shared/ui";
 import {
   createFinancialEntryAction,
+  getFinancialEntryDocumentUrlAction,
   updateFinancialEntryStatusAction,
   uploadFinancialReceiptAction,
 } from "../actions";
@@ -56,6 +57,7 @@ export function BillingClientView({ data }: BillingClientViewProps) {
     label: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openingDocKey, setOpeningDocKey] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   // Create form state
@@ -111,10 +113,43 @@ export function BillingClientView({ data }: BillingClientViewProps) {
     search,
   ]);
 
-  const totals = useMemo(
-    () => summarizeBillingByCurrency(filteredEntries),
-    [filteredEntries]
+  const hasActiveFilters = Boolean(
+    currencyFilter !== "all" ||
+      statusFilter !== "all" ||
+      typeFilter !== "all" ||
+      monthFilter ||
+      search.trim()
   );
+
+  const totals = useMemo(
+    () =>
+      hasActiveFilters
+        ? summarizeBillingByCurrency(filteredEntries)
+        : data.totalsByCurrency,
+    [hasActiveFilters, filteredEntries, data.totalsByCurrency]
+  );
+
+  async function handleOpenDocument(
+    entryId: string,
+    kind: "receipt" | "settlement_pdf"
+  ) {
+    const key = `${entryId}:${kind}`;
+    if (openingDocKey) return;
+    setError(null);
+    setOpeningDocKey(key);
+    try {
+      const res = await getFinancialEntryDocumentUrlAction({ entryId, kind });
+      if (!res.ok || !res.url) {
+        setError(res.error ?? "No se pudo abrir el documento.");
+        return;
+      }
+      window.open(res.url, "_blank", "noopener,noreferrer");
+    } catch {
+      setError("No se pudo abrir el documento privado.");
+    } finally {
+      setOpeningDocKey(null);
+    }
+  }
 
   function handleEntryTypeChange(nextType: FinancialEntryType) {
     setEntryType(nextType);
@@ -246,16 +281,10 @@ export function BillingClientView({ data }: BillingClientViewProps) {
             Balance neto cobrado
           </p>
           <p className="mt-2 font-mono text-lg font-semibold text-zinc-950 tabular-nums dark:text-zinc-100">
-            {formatMoney(
-              totals.USD.inflowPaid - totals.USD.outflowPaid,
-              "USD"
-            )}
+            {formatMoney(totals.USD.netBalance, "USD")}
           </p>
           <p className="mt-0.5 font-mono text-sm text-zinc-600 tabular-nums dark:text-zinc-300">
-            {formatMoney(
-              totals.ARS.inflowPaid - totals.ARS.outflowPaid,
-              "ARS"
-            )}
+            {formatMoney(totals.ARS.netBalance, "ARS")}
           </p>
         </div>
 
@@ -351,7 +380,11 @@ export function BillingClientView({ data }: BillingClientViewProps) {
       <section className="rounded-3xl border border-zinc-200/70 bg-white p-5 dark:border-white/[0.06] dark:bg-[#111313]">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-            Movimientos registrados ({filteredEntries.length})
+            Movimientos registrados ({filteredEntries.length}
+            {!hasActiveFilters && data.totalEntriesCount > data.entries.length
+              ? ` de ${data.totalEntriesCount}`
+              : ""}
+            )
           </h2>
         </div>
 
@@ -468,28 +501,38 @@ export function BillingClientView({ data }: BillingClientViewProps) {
                       {formatMoney(displayAmount, entry.currency)}
                     </span>
 
-                    {entry.settlementPdfSignedUrl ? (
-                      <a
-                        href={entry.settlementPdfSignedUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                    {entry.hasSettlementPdf ? (
+                      <button
+                        type="button"
+                        disabled={openingDocKey !== null}
+                        onClick={() =>
+                          handleOpenDocument(entry.id, "settlement_pdf")
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                       >
-                        <FileText className="h-3.5 w-3.5" />
+                        {openingDocKey === `${entry.id}:settlement_pdf` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5" />
+                        )}
                         PDF Liquidación
-                      </a>
+                      </button>
                     ) : null}
 
-                    {entry.receiptSignedUrl ? (
-                      <a
-                        href={entry.receiptSignedUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex h-8 items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-3 text-[11px] font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
+                    {entry.hasReceipt ? (
+                      <button
+                        type="button"
+                        disabled={openingDocKey !== null}
+                        onClick={() => handleOpenDocument(entry.id, "receipt")}
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-3 text-[11px] font-medium text-zinc-700 hover:border-emerald-500/40 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
                       >
-                        <FileText className="h-3.5 w-3.5" />
+                        {openingDocKey === `${entry.id}:receipt` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5" />
+                        )}
                         Comprobante
-                      </a>
+                      </button>
                     ) : data.canWrite ? (
                       <label
                         className={cn(

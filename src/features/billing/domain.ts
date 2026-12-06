@@ -108,8 +108,8 @@ export interface FinancialEntryViewItem {
   contactId: string | null;
   contactName: string | null;
   contractId: string | null;
-  receiptSignedUrl: string | null;
-  settlementPdfSignedUrl: string | null;
+  hasReceipt: boolean;
+  hasSettlementPdf: boolean;
   settlementSentViaWhatsappAt: string | null;
   createdAt: string;
 }
@@ -119,8 +119,19 @@ export interface BillingOptionItem {
   label: string;
 }
 
+export interface CurrencyTotals {
+  inflowPaid: number;
+  outflowPaid: number;
+  netBalance: number;
+  retainedCommissions: number;
+  pendingCount: number;
+  pendingAmount: number;
+}
+
 export interface BillingWorkspaceData {
   entries: FinancialEntryViewItem[];
+  totalsByCurrency: Record<Currency, CurrencyTotals>;
+  totalEntriesCount: number;
   properties: BillingOptionItem[];
   contacts: BillingOptionItem[];
   defaultCurrency: Currency;
@@ -129,40 +140,160 @@ export interface BillingWorkspaceData {
   organizationTimezone: string;
 }
 
-export interface CurrencyTotals {
-  inflowPaid: number;
-  outflowPaid: number;
-  pendingCount: number;
-  pendingAmount: number;
+export interface FinancialEntrySummaryInput {
+  entryType: FinancialEntryType;
+  direction: FinancialDirection;
+  status: FinancialStatus;
+  amount: number;
+  netAmount: number | null;
+  commissionAmount: number | null;
+  currency: Currency;
+  contractId: string | null;
+  periodMonth: string | null;
 }
 
+function toCents(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round((amount + Number.EPSILON) * 100);
+}
+
+function fromCents(cents: number): number {
+  if (!Number.isFinite(cents)) return 0;
+  return Math.round(cents) / 100;
+}
+
+function buildSettlementCommissionKey(
+  contractId: string,
+  periodMonth: string,
+  currency: Currency
+): string {
+  return `${contractId}|${periodMonth.slice(0, 7)}|${currency}`;
+}
+
+/**
+ * Resume ingresos, egresos, balance neto y comisiones retenidas por moneda sin mezclar USD/ARS.
+ * Convención contable única:
+ * - `rent_income` (inflow bruto) - `owner_settlement` (outflow neto al propietario)
+ *   - `maintenance_expense` (outflow al técnico) = 1× comisión retenida por la inmobiliaria.
+ * - `commission_income` suma únicamente cuando es un honorario independiente (venta/firma)
+ *   y nunca duplica una comisión ya retenida dentro de un `owner_settlement` no anulado
+ *   del mismo contrato, período y moneda (protección ante asientos históricos legados).
+ */
 export function summarizeBillingByCurrency(
-  entries: FinancialEntryViewItem[]
+  entries: readonly FinancialEntrySummaryInput[]
 ): Record<Currency, CurrencyTotals> {
-  const result: Record<Currency, CurrencyTotals> = {
-    USD: { inflowPaid: 0, outflowPaid: 0, pendingCount: 0, pendingAmount: 0 },
-    ARS: { inflowPaid: 0, outflowPaid: 0, pendingCount: 0, pendingAmount: 0 },
+  const settledCommissionKeys = new Set<string>();
+  for (const entry of entries) {
+    if (
+      entry.status !== "canceled" &&
+      entry.entryType === "owner_settlement" &&
+      entry.contractId &&
+      entry.periodMonth &&
+      (entry.commissionAmount ?? 0) > 0
+    ) {
+      settledCommissionKeys.add(
+        buildSettlementCommissionKey(
+          entry.contractId,
+          entry.periodMonth,
+          entry.currency
+        )
+      );
+    }
+  }
+
+  const centsBuckets: Record<
+    Currency,
+    {
+      inflowPaid: number;
+      outflowPaid: number;
+      retainedCommissions: number;
+      pendingCount: number;
+      pendingAmount: number;
+    }
+  > = {
+    USD: {
+      inflowPaid: 0,
+      outflowPaid: 0,
+      retainedCommissions: 0,
+      pendingCount: 0,
+      pendingAmount: 0,
+    },
+    ARS: {
+      inflowPaid: 0,
+      outflowPaid: 0,
+      retainedCommissions: 0,
+      pendingCount: 0,
+      pendingAmount: 0,
+    },
   };
 
   for (const entry of entries) {
     if (entry.status === "canceled") continue;
-    const bucket = result[entry.currency];
-    const effectiveAmount =
+
+    // Protección contable: omitir `commission_income` redundante ya absorbida en un `owner_settlement`
+    if (
+      entry.entryType === "commission_income" &&
+      entry.contractId &&
+      entry.periodMonth &&
+      settledCommissionKeys.has(
+        buildSettlementCommissionKey(
+          entry.contractId,
+          entry.periodMonth,
+          entry.currency
+        )
+      )
+    ) {
+      continue;
+    }
+
+    const bucket = centsBuckets[entry.currency];
+    const effectiveCents =
       entry.entryType === "owner_settlement" && entry.netAmount !== null
-        ? entry.netAmount
-        : entry.amount;
+        ? toCents(entry.netAmount)
+        : toCents(entry.amount);
 
     if (entry.status === "paid") {
       if (entry.direction === "inflow") {
-        bucket.inflowPaid += effectiveAmount;
+        bucket.inflowPaid += effectiveCents;
+        if (entry.entryType === "commission_income") {
+          bucket.retainedCommissions += effectiveCents;
+        }
       } else {
-        bucket.outflowPaid += effectiveAmount;
+        bucket.outflowPaid += effectiveCents;
+        if (
+          entry.entryType === "owner_settlement" &&
+          entry.commissionAmount !== null &&
+          entry.commissionAmount > 0
+        ) {
+          bucket.retainedCommissions += toCents(entry.commissionAmount);
+        }
       }
     } else if (entry.status === "pending" || entry.status === "overdue") {
       bucket.pendingCount += 1;
-      bucket.pendingAmount += effectiveAmount;
+      bucket.pendingAmount += effectiveCents;
     }
   }
 
-  return result;
+  return {
+    USD: {
+      inflowPaid: fromCents(centsBuckets.USD.inflowPaid),
+      outflowPaid: fromCents(centsBuckets.USD.outflowPaid),
+      netBalance: fromCents(
+        centsBuckets.USD.inflowPaid - centsBuckets.USD.outflowPaid
+      ),
+      retainedCommissions: fromCents(centsBuckets.USD.retainedCommissions),
+      pendingCount: centsBuckets.USD.pendingCount,
+      pendingAmount: fromCents(centsBuckets.USD.pendingAmount),
+    },
+    ARS: {
+      inflowPaid: fromCents(centsBuckets.ARS.inflowPaid),
+      outflowPaid: fromCents(centsBuckets.ARS.outflowPaid),
+      netBalance: fromCents(
+        centsBuckets.ARS.inflowPaid - centsBuckets.ARS.outflowPaid
+      ),
+      retainedCommissions: fromCents(centsBuckets.ARS.retainedCommissions),
+      pendingCount: centsBuckets.ARS.pendingCount,
+      pendingAmount: fromCents(centsBuckets.ARS.pendingAmount),
+    },
+  };
 }

@@ -39,6 +39,7 @@ interface TeamClientViewProps {
   currentUserId: string;
   currentUserName: string;
   actorIsOwner: boolean;
+  canManageTeam: boolean;
   roles: RoleWithPermissions[];
   members: TeamMemberItem[];
   messages: TeamMessageItem[];
@@ -50,6 +51,7 @@ export function TeamClientView({
   currentUserId,
   currentUserName,
   actorIsOwner,
+  canManageTeam,
   roles,
   members,
   messages,
@@ -128,127 +130,141 @@ export function TeamClientView({
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            RBAC Dinámico · {organizationName}
+            {canManageTeam
+              ? `Equipo y permisos · ${organizationName}`
+              : `Comunicación interna · ${organizationName}`}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-950 sm:text-3xl dark:text-zinc-50">
             Mi equipo
           </h1>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            Administra roles a medida, permisos granulares, miembros operativos,
-            calificaciones y comunicación interna.
+            {canManageTeam
+              ? "Administra roles a medida, permisos granulares, miembros operativos, calificaciones y comunicación interna."
+              : "Coordina con tus compañeros en el canal general o por mensajes directos internos."}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setRoleModalOpen(true)}
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-zinc-200/80 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-zinc-950 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200 dark:hover:border-emerald-400/40"
-          >
-            <Shield className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-            Roles y permisos ({roles.length})
-          </button>
+        {canManageTeam ? (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setRoleModalOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-zinc-200/80 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-zinc-950 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200 dark:hover:border-emerald-400/40"
+            >
+              <Shield className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              Roles y permisos ({roles.length})
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setCreateMemberOpen(true)}
-            className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            Nuevo miembro
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setCreateMemberOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Nuevo miembro
+            </button>
+          </div>
+        ) : null}
       </header>
 
-      {/* Mobile horizontal role chips */}
-      <div className="flex gap-2 overflow-x-auto pb-1 xl:hidden">
-        <button
-          type="button"
-          onClick={() => setSelectedRoleFilter("all")}
-          className={cn(
-            "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
-            selectedRoleFilter === "all"
-              ? "bg-emerald-500 text-zinc-950 font-semibold"
-              : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
-          )}
-        >
-          Todos ({members.length})
-        </button>
-        {roles.map((role) => (
+      {/* Mobile horizontal role chips (only for managers) */}
+      {canManageTeam ? (
+        <div className="flex gap-2 overflow-x-auto pb-1 xl:hidden">
           <button
-            key={role.id}
             type="button"
-            onClick={() => setSelectedRoleFilter(role.id)}
+            onClick={() => setSelectedRoleFilter("all")}
             className={cn(
               "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
-              selectedRoleFilter === role.id
+              selectedRoleFilter === "all"
                 ? "bg-emerald-500 text-zinc-950 font-semibold"
                 : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
             )}
           >
-            {role.name} ({role.memberCount})
+            Todos ({members.length})
           </button>
-        ))}
-      </div>
+          {roles.map((role) => (
+            <button
+              key={role.id}
+              type="button"
+              onClick={() => setSelectedRoleFilter(role.id)}
+              className={cn(
+                "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors",
+                selectedRoleFilter === role.id
+                  ? "bg-emerald-500 text-zinc-950 font-semibold"
+                  : "border border-zinc-200/80 bg-white text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
+              )}
+            >
+              {role.name} ({role.memberCount})
+            </button>
+          ))}
+        </div>
+      ) : null}
 
-      {/* 3-Column Desktop Workspace */}
+      {/* Desktop Workspace: 3 columns for managers, 2 columns (Directory + Chat) for team members */}
       <div className="grid gap-6 xl:grid-cols-12">
-        {/* Left Sub-sidebar: Filtros por rol */}
-        <aside className="hidden xl:col-span-3 xl:block">
-          <div className="rounded-3xl border border-zinc-200/70 bg-white p-4 dark:border-white/[0.06] dark:bg-[#111313]">
-            <div className="mb-3 flex items-center justify-between px-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Filtrar por rol
-              </span>
-              <Users className="h-3.5 w-3.5 text-zinc-400" />
-            </div>
-
-            <div className="space-y-1">
-              <button
-                type="button"
-                onClick={() => setSelectedRoleFilter("all")}
-                className={cn(
-                  "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium transition-colors",
-                  selectedRoleFilter === "all"
-                    ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
-                    : "text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-white/[0.04]"
-                )}
-              >
-                <span>Todos los miembros</span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  {members.length}
+        {/* Left Sub-sidebar: Filtros por rol (solo managers) */}
+        {canManageTeam ? (
+          <aside className="hidden xl:col-span-3 xl:block">
+            <div className="rounded-3xl border border-zinc-200/70 bg-white p-4 dark:border-white/[0.06] dark:bg-[#111313]">
+              <div className="mb-3 flex items-center justify-between px-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Filtrar por rol
                 </span>
-              </button>
+                <Users className="h-3.5 w-3.5 text-zinc-400" />
+              </div>
 
-              {roles.map((role) => (
+              <div className="space-y-1">
                 <button
-                  key={role.id}
                   type="button"
-                  onClick={() => setSelectedRoleFilter(role.id)}
+                  onClick={() => setSelectedRoleFilter("all")}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs font-medium transition-colors",
-                    selectedRoleFilter === role.id
+                    "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium transition-colors",
+                    selectedRoleFilter === "all"
                       ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
                       : "text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-white/[0.04]"
                   )}
                 >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {role.isSystemOwner ? (
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
-                    ) : null}
-                    <span className="truncate">{role.name}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                    {role.memberCount}
+                  <span>Todos los miembros</span>
+                  <span className="font-mono text-[11px] tabular-nums">
+                    {members.length}
                   </span>
                 </button>
-              ))}
+
+                {roles.map((role) => (
+                  <button
+                    key={role.id}
+                    type="button"
+                    onClick={() => setSelectedRoleFilter(role.id)}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2 text-xs font-medium transition-colors",
+                      selectedRoleFilter === role.id
+                        ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
+                        : "text-zinc-600 hover:bg-zinc-100/80 dark:text-zinc-400 dark:hover:bg-white/[0.04]"
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {role.isSystemOwner ? (
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+                      ) : null}
+                      <span className="truncate">{role.name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                      {role.memberCount}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        </aside>
+          </aside>
+        ) : null}
 
         {/* Center Main Area: Search + Member Cards */}
-        <section className="space-y-4 xl:col-span-5">
+        <section
+          className={cn(
+            "space-y-4",
+            canManageTeam ? "xl:col-span-5" : "xl:col-span-5"
+          )}
+        >
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
             <input
@@ -307,9 +323,11 @@ export function TeamClientView({
                               </span>
                             ) : null}
                           </div>
-                          <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                            {member.email}
-                          </p>
+                          {member.email ? (
+                            <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                              {member.email}
+                            </p>
+                          ) : null}
                         </div>
                       </div>
 
@@ -333,37 +351,43 @@ export function TeamClientView({
                         </span>
                       ) : null}
 
-                      <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-0.5 font-mono dark:border-white/[0.06] dark:bg-[#090A0A]">
-                        <CheckSquare className="h-3 w-3 text-emerald-500" />
-                        {member.pendingTasksCount} tareas
-                      </span>
+                      {canManageTeam ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-0.5 font-mono dark:border-white/[0.06] dark:bg-[#090A0A]">
+                            <CheckSquare className="h-3 w-3 text-emerald-500" />
+                            {member.pendingTasksCount} tareas
+                          </span>
 
-                      <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-0.5 font-mono dark:border-white/[0.06] dark:bg-[#090A0A]">
-                        <Star className="h-3 w-3 text-emerald-500" />
-                        {member.ratingAvg !== null
-                          ? `${member.ratingAvg.toFixed(1)}/10 (${member.ratingCount})`
-                          : "Sin reseñas"}
-                      </span>
+                          <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-0.5 font-mono dark:border-white/[0.06] dark:bg-[#090A0A]">
+                            <Star className="h-3 w-3 text-emerald-500" />
+                            {member.ratingAvg !== null
+                              ? `${member.ratingAvg.toFixed(1)}/10 (${member.ratingCount})`
+                              : "Sin reseñas"}
+                          </span>
 
-                      {member.mustChangePassword ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-amber-700 dark:text-amber-300">
-                          <KeyRound className="h-3 w-3" />
-                          Clave temporal pendiente
-                        </span>
+                          {member.mustChangePassword ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-amber-700 dark:text-amber-300">
+                              <KeyRound className="h-3 w-3" />
+                              Clave temporal pendiente
+                            </span>
+                          ) : null}
+                        </>
                       ) : null}
                     </div>
 
-                    {/* 4 acciones oficiales del brief */}
+                    {/* Acciones: gestión completa solo con `team:manage`, chat directo para todos */}
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-zinc-200/60 pt-3.5 dark:border-white/[0.06]">
-                      <button
-                        type="button"
-                        disabled={!member.isActive}
-                        onClick={() => openMemberModal(member.id, "assign_task")}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 disabled:opacity-45 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
-                      >
-                        <ClipboardList className="h-3.5 w-3.5" />
-                        Asignar tarea
-                      </button>
+                      {canManageTeam ? (
+                        <button
+                          type="button"
+                          disabled={!member.isActive}
+                          onClick={() => openMemberModal(member.id, "assign_task")}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 disabled:opacity-45 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
+                        >
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          Asignar tarea
+                        </button>
+                      ) : null}
 
                       <button
                         type="button"
@@ -375,23 +399,27 @@ export function TeamClientView({
                         Enviar mensaje
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openMemberModal(member.id, "history")}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
-                      >
-                        <Activity className="h-3.5 w-3.5" />
-                        Historial
-                      </button>
+                      {canManageTeam ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openMemberModal(member.id, "history")}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
+                          >
+                            <Activity className="h-3.5 w-3.5" />
+                            Historial
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openMemberModal(member.id, "manage")}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
-                      >
-                        <Settings2 className="h-3.5 w-3.5" />
-                        Gestionar
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => openMemberModal(member.id, "manage")}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-[#F7F9F8] px-3 text-xs font-medium text-zinc-700 transition-colors hover:border-emerald-500/40 hover:text-emerald-700 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:border-emerald-400/40 dark:hover:text-emerald-300"
+                          >
+                            <Settings2 className="h-3.5 w-3.5" />
+                            Gestionar
+                          </button>
+                        </>
+                      ) : null}
                     </div>
                   </article>
                 );
@@ -401,7 +429,7 @@ export function TeamClientView({
         </section>
 
         {/* Right Contextual Panel: Chat Interno de Equipo */}
-        <div className="xl:col-span-4">
+        <div className={canManageTeam ? "xl:col-span-4" : "xl:col-span-7"}>
           <TeamChatPanel
             currentUserId={currentUserId}
             currentUserName={currentUserName}
@@ -419,35 +447,39 @@ export function TeamClientView({
         </div>
       </div>
 
-      {/* Modals */}
-      <RoleManagerModal
-        open={roleModalOpen}
-        onClose={() => setRoleModalOpen(false)}
-        roles={roles}
-      />
+      {/* Modals (solo para roles con `team:manage`) */}
+      {canManageTeam ? (
+        <>
+          <RoleManagerModal
+            open={roleModalOpen}
+            onClose={() => setRoleModalOpen(false)}
+            roles={roles}
+          />
 
-      <CreateMemberModal
-        open={createMemberOpen}
-        onClose={() => setCreateMemberOpen(false)}
-        roles={roles}
-        actorIsOwner={actorIsOwner}
-      />
+          <CreateMemberModal
+            open={createMemberOpen}
+            onClose={() => setCreateMemberOpen(false)}
+            roles={roles}
+            actorIsOwner={actorIsOwner}
+          />
 
-      {activeMember && activeMemberModal ? (
-        <MemberDetailModal
-          key={`${activeMember.id}-${activeMemberModal.tab}`}
-          member={activeMember}
-          initialTab={activeMemberModal.tab}
-          roles={roles}
-          actorUserId={currentUserId}
-          actorIsOwner={actorIsOwner}
-          organizationTimezone={organizationTimezone}
-          detailData={detailData}
-          loadingDetail={loadingDetail}
-          detailError={detailError}
-          onClose={() => setActiveMemberModal(null)}
-          onRefreshDetail={loadMemberDetail}
-        />
+          {activeMember && activeMemberModal ? (
+            <MemberDetailModal
+              key={`${activeMember.id}-${activeMemberModal.tab}`}
+              member={activeMember}
+              initialTab={activeMemberModal.tab}
+              roles={roles}
+              actorUserId={currentUserId}
+              actorIsOwner={actorIsOwner}
+              organizationTimezone={organizationTimezone}
+              detailData={detailData}
+              loadingDetail={loadingDetail}
+              detailError={detailError}
+              onClose={() => setActiveMemberModal(null)}
+              onRefreshDetail={loadMemberDetail}
+            />
+          ) : null}
+        </>
       ) : null}
     </div>
   );

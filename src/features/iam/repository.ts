@@ -921,12 +921,59 @@ export async function getTeamMemberHistoryAndReviews(params: {
   };
 }
 
+export async function listActiveTeammatesDirectory(
+  organizationId: string
+): Promise<TeamMemberItem[]> {
+  const supabase = await createServerSupabaseClient();
+
+  const { data: members, error } = await supabase
+    .from("organization_members")
+    .select(
+      "id, organization_id, user_id, role_id, member_type, specialty, is_active, created_at, users(full_name), roles(name, is_system_owner)"
+    )
+    .eq("organization_id", organizationId)
+    .eq("is_active", true)
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    throw new Error(
+      `No se pudo cargar el directorio de equipo: ${error.message}`
+    );
+  }
+
+  return (members ?? []).map((row) => {
+    const user = Array.isArray(row.users) ? row.users[0] : row.users;
+    const role = Array.isArray(row.roles) ? row.roles[0] : row.roles;
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      userId: row.user_id,
+      fullName: user?.full_name ?? "Miembro",
+      email: "",
+      phone: null,
+      mustChangePassword: false,
+      roleId: row.role_id,
+      roleName: role?.name ?? "Equipo",
+      isRoleSystemOwner: Boolean(role?.is_system_owner),
+      memberType: (row.member_type as TeamMemberItem["memberType"]) ?? "other",
+      specialty: row.specialty ?? null,
+      isActive: row.is_active,
+      ratingAvg: null,
+      ratingCount: 0,
+      pendingTasksCount: 0,
+      createdAt: row.created_at,
+    };
+  });
+}
+
 export async function listOrganizationTeamMessages(
   organizationId: string,
-  limit = 80
+  limit = 100
 ): Promise<TeamMessageItem[]> {
   const supabase = await createServerSupabaseClient();
 
+  // Ordenar DESC + revertir en memoria evita que los mensajes nuevos desaparezcan
+  // al superar el límite de lectura.
   const { data: messages, error } = await supabase
     .from("team_messages")
     .select(
@@ -934,7 +981,7 @@ export async function listOrganizationTeamMessages(
     )
     .eq("organization_id", organizationId)
     .in("channel_scope", ["general", "direct"])
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
     .limit(limit);
 
   if (error) {
@@ -943,7 +990,7 @@ export async function listOrganizationTeamMessages(
     );
   }
 
-  const rows = messages ?? [];
+  const rows = [...(messages ?? [])].reverse();
   const userIds = Array.from(
     new Set(
       rows

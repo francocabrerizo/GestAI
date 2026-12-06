@@ -92,6 +92,42 @@ describe("contacts intake — helpers & normalization", () => {
       )
     ).toThrow(/presupuesto máximo/i);
   });
+
+  it("parsea presupuestos localizados LATAM/US y atajos conversacionales sin romper separadores de miles", () => {
+    const payload = normalizeContactIntakeToPayload(
+      {
+        fullName: "Sofía Benítez",
+        phone: "+54 9 11 6677-8899",
+        contactRoles: ["lead"],
+        categoryTag: "for_rent",
+        budgetMin: "900.000",
+        budgetMax: "1.250.000,50",
+        currency: "ARS",
+      },
+      { currency: "ARS" }
+    );
+
+    expect(payload.budgetMin).toBe(900000);
+    expect(payload.budgetMax).toBe(1250000.5);
+
+    const parsedDirect = createContactSchema.parse({
+      fullName: "Diego Torres",
+      contactRoles: ["buyer"],
+      budgetMin: "175.500",
+      budgetMax: "250 mil",
+      currency: "USD",
+    });
+
+    expect(parsedDirect.budgetMin).toBe(175500);
+    expect(parsedDirect.budgetMax).toBe(250000);
+
+    const negativeCheck = createContactSchema.safeParse({
+      fullName: "Error Negativo",
+      contactRoles: ["lead"],
+      budgetMin: "-50000",
+    });
+    expect(negativeCheck.success).toBe(false);
+  });
 });
 
 describe("contacts intake — missing fields for conversational flow", () => {

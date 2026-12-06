@@ -11,9 +11,11 @@ import {
   sendZernioOutboundMessage,
   type ZernioSupportedChannel,
 } from "@/shared/messaging/zernio";
+import { getSignedAssetUrl } from "@/shared/storage";
 import {
   normalizeChatAiMode,
   normalizeChatChannel,
+  normalizeChatContentType,
   normalizeDeliveryStatus,
   type ChannelConnectionView,
   type ChatAiMode,
@@ -22,6 +24,53 @@ import {
   type ChatMessageItem,
   type ChatWorkspaceData,
 } from "./domain";
+
+const INITIAL_MESSAGES_BATCH_LIMIT = 1000;
+const THREAD_MESSAGES_LIMIT = 150;
+
+function extractMediaFileName(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
+  }
+  const raw = (metadata as Record<string, unknown>).media_file_name;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function mapMessageRowToItem(msg: {
+  id: string;
+  conversation_id: string;
+  direction: string;
+  sender_type: string;
+  sender_display_name: string | null;
+  content_type: string;
+  media_storage_path: string | null;
+  body: string | null;
+  delivery_status: string;
+  metadata: unknown;
+  created_at: string;
+}): ChatMessageItem {
+  return {
+    id: msg.id,
+    conversationId: msg.conversation_id,
+    direction: msg.direction === "inbound" ? "inbound" : "outbound",
+    senderType:
+      msg.sender_type === "contact" ||
+      msg.sender_type === "user" ||
+      msg.sender_type === "ai_agent" ||
+      msg.sender_type === "system"
+        ? msg.sender_type
+        : "system",
+    senderDisplayName:
+      msg.sender_display_name ??
+      (msg.sender_type === "ai_agent" ? "Gest AI" : "Sistema"),
+    contentType: normalizeChatContentType(msg.content_type),
+    hasMedia: Boolean(msg.media_storage_path),
+    mediaFileName: extractMediaFileName(msg.metadata),
+    body: msg.body ?? "",
+    deliveryStatus: normalizeDeliveryStatus(msg.delivery_status),
+    createdAt: msg.created_at,
+  };
+}
 
 export async function getChatWorkspaceData(params: {
   organizationId: string;
@@ -51,8 +100,8 @@ export async function getChatWorkspaceData(params: {
       .from("messages")
       .select("*")
       .eq("organization_id", params.organizationId)
-      .order("created_at", { ascending: true })
-      .limit(1000),
+      .order("created_at", { ascending: false })
+      .limit(INITIAL_MESSAGES_BATCH_LIMIT),
     supabase
       .from("contacts")
       .select(
@@ -101,26 +150,11 @@ export async function getChatWorkspaceData(params: {
   }
 
   const messagesByConversation = new Map<string, ChatMessageItem[]>();
-  for (const msg of messagesRes.data ?? []) {
+  // Revertir los últimos N mensajes traídos en orden DESC para renderizar cronológicamente
+  const chronologicalMessages = [...(messagesRes.data ?? [])].reverse();
+  for (const msg of chronologicalMessages) {
     const list = messagesByConversation.get(msg.conversation_id) ?? [];
-    list.push({
-      id: msg.id,
-      conversationId: msg.conversation_id,
-      direction: msg.direction === "inbound" ? "inbound" : "outbound",
-      senderType:
-        msg.sender_type === "contact" ||
-        msg.sender_type === "user" ||
-        msg.sender_type === "ai_agent" ||
-        msg.sender_type === "system"
-          ? msg.sender_type
-          : "system",
-      senderDisplayName:
-        msg.sender_display_name ??
-        (msg.sender_type === "ai_agent" ? "Gest AI" : "Sistema"),
-      body: msg.body ?? "",
-      deliveryStatus: normalizeDeliveryStatus(msg.delivery_status),
-      createdAt: msg.created_at,
-    });
+    list.push(mapMessageRowToItem(msg));
     messagesByConversation.set(msg.conversation_id, list);
   }
 
@@ -495,12 +529,188 @@ export async function sendConversationMessageRecord(params: {
       direction: "outbound",
       senderType: "user",
       senderDisplayName: params.actorName,
+      contentType: "text",
+      hasMedia: false,
+      mediaFileName: null,
       body: msgRow.body ?? params.body,
       deliveryStatus: normalizeDeliveryStatus(msgRow.delivery_status),
       createdAt: msgRow.created_at,
     },
     deliveryNotice,
   };
+}
+
+export async function listConversationRecentMessages(params: {
+  organizationId: string;
+  conversationId: string;
+  limit?: number;
+}): Promise<ChatMessageItem[]> {
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("messages")
+    .select("*")
+    .eq("organization_id", params.organizationId)
+    .eq("conversation_id", params.conversationId)
+    .order("created_at", { ascending: false })
+    .limit(params.limit ?? THREAD_MESSAGES_LIMIT);
+
+  if (error) {
+    throw new Error(`No se pudieron cargar los mensajes del hilo: ${error.message}`);
+  }
+
+  return [...(data ?? [])].reverse().map(mapMessageRowToItem);
+}
+
+export async function getChatLiveInboxSnapshot(params: {
+  organizationId: string;
+  activeConversationId?: string | null;
+}): Promise<{
+  conversations: ChatConversationItem[];
+  activeMessages: ChatMessageItem[] | null;
+}> {
+  const supabase = await createServerSupabaseClient();
+
+  const [
+    conversationsRes,
+    activeMessages,
+    contactsRes,
+    propertiesRes,
+    membersRes,
+  ] = await Promise.all([
+    supabase
+      .from("conversations")
+      .select("*")
+      .eq("organization_id", params.organizationId)
+      .order("last_message_at", { ascending: false, nullsFirst: false })
+      .order("created_at", { ascending: false })
+      .limit(120),
+    params.activeConversationId
+      ? listConversationRecentMessages({
+          organizationId: params.organizationId,
+          conversationId: params.activeConversationId,
+          limit: THREAD_MESSAGES_LIMIT,
+        })
+      : Promise.resolve(null),
+    supabase
+      .from("contacts")
+      .select(
+        "id, full_name, phone, email, source_channel, budget_min, budget_max, currency, tags, contact_roles, notes"
+      )
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null),
+    supabase
+      .from("properties")
+      .select("id, title, code")
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null),
+    supabase
+      .from("organization_members")
+      .select("user_id, is_active, users(id, full_name, email)")
+      .eq("organization_id", params.organizationId)
+      .eq("is_active", true),
+  ]);
+
+  if (conversationsRes.error) {
+    throw new Error(
+      `No se pudo actualizar el Inbox: ${conversationsRes.error.message}`
+    );
+  }
+
+  const contactMap = new Map(
+    (contactsRes.data ?? []).map((c) => [c.id, c])
+  );
+  const propertyMap = new Map(
+    (propertiesRes.data ?? []).map((p) => [p.id, p])
+  );
+  const agentMap = new Map<string, { fullName: string }>();
+  for (const m of membersRes.data ?? []) {
+    const u = Array.isArray(m.users) ? m.users[0] : m.users;
+    if (u) agentMap.set(u.id, { fullName: u.full_name });
+  }
+
+  const conversations: ChatConversationItem[] = [];
+  for (const row of conversationsRes.data ?? []) {
+    const contact = contactMap.get(row.contact_id);
+    if (!contact) continue;
+    const property = row.property_id
+      ? propertyMap.get(row.property_id)
+      : undefined;
+    const agent = row.assigned_to ? agentMap.get(row.assigned_to) : undefined;
+
+    conversations.push({
+      id: row.id,
+      channel: normalizeChatChannel(row.channel),
+      provider: row.provider === "generic" ? "generic" : "zernio",
+      externalThreadId: row.external_thread_id,
+      aiMode: normalizeChatAiMode(row.ai_mode),
+      status: row.status,
+      unreadCount: row.unread_count,
+      lastMessagePreview: row.last_message_preview,
+      lastMessageAt: row.last_message_at,
+      aiSuggestedReply: row.ai_suggested_reply,
+      assignedTo: row.assigned_to,
+      assignedAgentName: agent?.fullName ?? null,
+      propertyId: row.property_id,
+      propertyTitle: property?.title ?? null,
+      propertyCode: property?.code ?? null,
+      dealId: row.deal_id,
+      contact: {
+        id: contact.id,
+        fullName: contact.full_name,
+        phone: contact.phone,
+        email: contact.email,
+        sourceChannel: contact.source_channel,
+        budgetMin:
+          contact.budget_min !== null ? Number(contact.budget_min) : null,
+        budgetMax:
+          contact.budget_max !== null ? Number(contact.budget_max) : null,
+        currency: normalizeCurrency(contact.currency),
+        tags: contact.tags ?? [],
+        roles: contact.contact_roles ?? ["lead"],
+        notes: contact.notes,
+      },
+      messages:
+        params.activeConversationId && row.id === params.activeConversationId
+          ? (activeMessages ?? [])
+          : [],
+    });
+  }
+
+  return { conversations, activeMessages };
+}
+
+export async function markConversationReadRecord(params: {
+  organizationId: string;
+  conversationId: string;
+}): Promise<void> {
+  const supabase = await createServerSupabaseClient();
+  await supabase
+    .from("conversations")
+    .update({ unread_count: 0 })
+    .eq("id", params.conversationId)
+    .eq("organization_id", params.organizationId)
+    .gt("unread_count", 0);
+}
+
+export async function getChatMessageMediaSignedUrl(params: {
+  organizationId: string;
+  messageId: string;
+}): Promise<string> {
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("messages")
+    .select("id, media_storage_path")
+    .eq("id", params.messageId)
+    .eq("organization_id", params.organizationId)
+    .maybeSingle();
+
+  if (error || !data || !data.media_storage_path) {
+    throw new Error("Adjunto no disponible para este mensaje.");
+  }
+
+  return getSignedAssetUrl(data.media_storage_path, {
+    expiresInSeconds: 60 * 15,
+  });
 }
 
 export async function toggleConversationAiModeRecord(params: {

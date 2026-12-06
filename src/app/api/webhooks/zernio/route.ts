@@ -1,18 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   ingestInboundWebhookMessage,
-  type MessagingChannel,
+  ingestWebhookDeliveryReceipt,
+  parseZernioWebhookPayload,
 } from "@/shared/messaging/ingestion";
 import { verifyZernioWebhookSignature } from "@/shared/messaging/zernio";
-
-function normalizeZernioChannel(raw: unknown): MessagingChannel {
-  const val = String(raw ?? "").toLowerCase();
-  if (val === "instagram" || val === "ig") return "instagram";
-  if (val === "messenger" || val === "fb" || val === "facebook") {
-    return "messenger";
-  }
-  return "whatsapp";
-}
 
 export async function POST(request: NextRequest) {
   const rawBody = await request.text();
@@ -42,7 +34,14 @@ export async function POST(request: NextRequest) {
 
   let payload: Record<string, unknown>;
   try {
-    payload = JSON.parse(rawBody) as Record<string, unknown>;
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json(
+        { ok: false, error: "Cuerpo JSON inválido." },
+        { status: 400 }
+      );
+    }
+    payload = parsed as Record<string, unknown>;
   } catch {
     return NextResponse.json(
       { ok: false, error: "Cuerpo JSON inválido." },
@@ -50,60 +49,24 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const externalEventId = String(
-    payload.event_id ?? payload.id ?? payload.message_id ?? ""
-  ).trim();
-  const externalAccountId = String(
-    payload.account_id ?? payload.external_account_id ?? payload.channel_id ?? ""
-  ).trim();
-  const senderExternalId = String(
-    payload.from ?? payload.sender_id ?? payload.contact_id ?? ""
-  ).trim();
-  const body = String(
-    payload.text ?? payload.body ?? payload.message ?? ""
-  ).trim();
-
-  if (!externalEventId || !externalAccountId || !senderExternalId || !body) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          "Payload incompleto: se requieren event_id, account_id, from y text/body.",
-      },
-      { status: 400 }
-    );
-  }
-
-  const channel = normalizeZernioChannel(payload.channel);
-  const externalThreadId = String(
-    payload.thread_id ?? payload.conversation_id ?? `${channel}:${senderExternalId}`
-  ).trim();
+  const normalized = parseZernioWebhookPayload(payload);
 
   try {
-    const result = await ingestInboundWebhookMessage({
-      provider: "zernio",
-      channel,
-      externalEventId,
-      eventType: String(payload.event_type ?? "message.inbound"),
-      externalAccountId,
-      externalThreadId,
-      externalMessageId: payload.message_id
-        ? String(payload.message_id)
-        : externalEventId,
-      senderExternalId,
-      senderName: String(payload.sender_name ?? payload.contact_name ?? senderExternalId),
-      senderPhone: payload.phone ? String(payload.phone) : null,
-      senderEmail: payload.email ? String(payload.email) : null,
-      body,
-      propertyCodeOrId: payload.property_code
-        ? String(payload.property_code)
-        : payload.property_id
-          ? String(payload.property_id)
-          : null,
-      signatureValid: true,
-      rawPayload: payload,
-    });
+    if (normalized.kind === "ignored") {
+      // Responder 200 idempotente ante eventos de ciclo de vida / sin contenido accionable
+      // para evitar reintentos infinitos de Zernio.
+      return NextResponse.json(
+        { ok: true, ignored: true, reason: normalized.reason },
+        { status: 200 }
+      );
+    }
 
+    if (normalized.kind === "status") {
+      const result = await ingestWebhookDeliveryReceipt(normalized.receipt);
+      return NextResponse.json(result, { status: 200 });
+    }
+
+    const result = await ingestInboundWebhookMessage(normalized.event);
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
     return NextResponse.json(

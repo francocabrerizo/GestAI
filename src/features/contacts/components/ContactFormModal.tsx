@@ -14,6 +14,11 @@ import {
 import type { ContactRole, Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
+import { formatMoney } from "@/shared/lib/format";
+import {
+  formatLocalizedMoneyInput,
+  parseLocalizedMoneyInput,
+} from "@/shared/lib/money";
 import { Button, InlineAlert, Modal, useToast } from "@/shared/ui";
 import { createContactAction, updateContactAction } from "../actions";
 import {
@@ -67,11 +72,8 @@ const CATEGORY_OPTIONS: ContactCategoryTag[] = [
 
 const STATUS_OPTIONS: ContactStatus[] = ["active", "inactive", "archived"];
 
-function toNullableNumber(raw: string): number | null {
-  const trimmed = raw.trim().replace(",", ".");
-  if (!trimmed) return null;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+function toNullableBudget(raw: string): number | null {
+  return parseLocalizedMoneyInput(raw);
 }
 
 export function ContactFormModal({
@@ -105,12 +107,18 @@ export function ContactFormModal({
   );
   const [budgetMin, setBudgetMin] = useState(
     editingContact?.budgetMin !== null && editingContact?.budgetMin !== undefined
-      ? String(editingContact.budgetMin)
+      ? formatLocalizedMoneyInput(
+          editingContact.budgetMin,
+          editingContact.currency
+        )
       : ""
   );
   const [budgetMax, setBudgetMax] = useState(
     editingContact?.budgetMax !== null && editingContact?.budgetMax !== undefined
-      ? String(editingContact.budgetMax)
+      ? formatLocalizedMoneyInput(
+          editingContact.budgetMax,
+          editingContact.currency
+        )
       : ""
   );
   const [assignedTo, setAssignedTo] = useState(
@@ -169,13 +177,13 @@ export function ContactFormModal({
     }
 
     if (targetStep === 2) {
-      const minVal = toNullableNumber(budgetMin);
-      const maxVal = toNullableNumber(budgetMax);
+      const minVal = toNullableBudget(budgetMin);
+      const maxVal = toNullableBudget(budgetMax);
       if (budgetMin.trim() && (minVal === null || minVal < 0)) {
-        return "El presupuesto mínimo debe ser un número válido.";
+        return "El presupuesto mínimo debe ser un número válido (ej. 900.000).";
       }
       if (budgetMax.trim() && (maxVal === null || maxVal < 0)) {
-        return "El presupuesto máximo debe ser un número válido.";
+        return "El presupuesto máximo debe ser un número válido (ej. 1.200.000).";
       }
       if (minVal !== null && maxVal !== null && maxVal < minVal) {
         return "El presupuesto máximo no puede ser menor al mínimo.";
@@ -254,8 +262,8 @@ export function ContactFormModal({
               | "sms"
               | undefined) ?? "manual",
           assignedTo: assignedTo || null,
-          budgetMin: toNullableNumber(budgetMin),
-          budgetMax: toNullableNumber(budgetMax),
+          budgetMin: toNullableBudget(budgetMin),
+          budgetMax: toNullableBudget(budgetMax),
           currency,
           tags: combinedTags,
           notes: notes.trim() || undefined,
@@ -593,17 +601,20 @@ export function ContactFormModal({
                     </span>
                     <input
                       id="contact-budget-min"
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      step="0.01"
-                      min="0"
                       value={budgetMin}
                       onChange={(e) => setBudgetMin(e.target.value)}
                       disabled={isPending}
-                      placeholder={currency === "USD" ? "100000" : "500000"}
+                      placeholder={currency === "USD" ? "100.000" : "500.000"}
                       className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-14 pr-3.5 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                     />
                   </div>
+                  {budgetMin.trim() && toNullableBudget(budgetMin) !== null ? (
+                    <p className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                      Se guardará: {formatMoney(toNullableBudget(budgetMin)!, currency)}
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="space-y-1.5">
@@ -619,17 +630,20 @@ export function ContactFormModal({
                     </span>
                     <input
                       id="contact-budget-max"
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      step="0.01"
-                      min="0"
                       value={budgetMax}
                       onChange={(e) => setBudgetMax(e.target.value)}
                       disabled={isPending}
-                      placeholder={currency === "USD" ? "180000" : "900000"}
+                      placeholder={currency === "USD" ? "180.000" : "900.000"}
                       className="h-11 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-14 pr-3.5 font-mono text-sm tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                     />
                   </div>
+                  {budgetMax.trim() && toNullableBudget(budgetMax) !== null ? (
+                    <p className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                      Se guardará: {formatMoney(toNullableBudget(budgetMax)!, currency)}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </div>

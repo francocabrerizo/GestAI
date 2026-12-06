@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ContactRole, Currency } from "@/shared/db/types";
+import { parseLocalizedMoneyInput } from "@/shared/lib/money";
 import {
   contactCategoryTagEnum,
   contactRoleEnum,
@@ -111,6 +112,24 @@ export function normalizeInstagramHandle(
  * - Propuestas de Gest AI (`ai_action_proposals` -> `create_contact`)
  * - Futuro flujo conversacional vía Bot de WhatsApp
  */
+const localizedOptionalBudget = z
+  .union([z.number(), z.string()])
+  .nullable()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === undefined || val === null) return null;
+    if (typeof val === "string" && val.trim() === "") return null;
+    const parsed = parseLocalizedMoneyInput(val);
+    if (parsed === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "El presupuesto debe ser un número válido mayor o igual a 0.",
+      });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+
 export const contactIntakeDraftSchema = z.object({
   fullName: optionalTrimmedString(120),
   email: optionalTrimmedString(160),
@@ -124,16 +143,8 @@ export const contactIntakeDraftSchema = z.object({
   status: contactStatusEnum.optional(),
   sourceChannel: contactSourceChannelEnum.optional(),
   assignedTo: optionalUuid.optional(),
-  budgetMin: z
-    .number()
-    .min(0, "El presupuesto no puede ser negativo.")
-    .nullable()
-    .optional(),
-  budgetMax: z
-    .number()
-    .min(0, "El presupuesto no puede ser negativo.")
-    .nullable()
-    .optional(),
+  budgetMin: localizedOptionalBudget,
+  budgetMax: localizedOptionalBudget,
   currency: z.enum(["USD", "ARS"]).optional(),
   tags: z.union([z.array(z.string()), z.string()]).nullable().optional(),
   notes: optionalTrimmedString(2000),

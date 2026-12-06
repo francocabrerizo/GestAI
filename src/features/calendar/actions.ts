@@ -1,13 +1,19 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  assertPermission,
+  hasAnyPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import type { CalendarEventRow, CalendarEventStatus } from "@/shared/db/types";
 import { localDateTimeToUtcIso } from "@/shared/lib/dates";
+import type { CalendarEventViewItem } from "./domain";
 import {
   createCalendarEventRecord,
   findCalendarConflicts,
+  listCalendarEventsForMonth,
   updateCalendarEventRecord,
   updateCalendarEventStatusRecord,
   type CalendarConflictSummary,
@@ -212,6 +218,50 @@ export async function updateCalendarEventStatusAction(input: {
         error instanceof Error
           ? error.message
           : "No se pudo actualizar el estado.",
+    };
+  }
+}
+
+export async function getCalendarMonthEventsAction(input: {
+  year: number;
+  monthIndex: number;
+}): Promise<CalendarMutationResult<CalendarEventViewItem[]>> {
+  const ctx = await getAuthContext();
+  if (
+    !hasAnyPermission(ctx, [
+      PERMISSIONS.CALENDAR_READ,
+      PERMISSIONS.CALENDAR_WRITE,
+    ])
+  ) {
+    return { ok: false, error: "Sin permisos para consultar el calendario." };
+  }
+
+  if (
+    !Number.isInteger(input.year) ||
+    input.year < 2000 ||
+    input.year > 2100 ||
+    !Number.isInteger(input.monthIndex) ||
+    input.monthIndex < 0 ||
+    input.monthIndex > 11
+  ) {
+    return { ok: false, error: "Mes de calendario inválido." };
+  }
+
+  try {
+    const events = await listCalendarEventsForMonth({
+      organizationId: ctx.organization.id,
+      year: input.year,
+      monthIndex: input.monthIndex,
+      timezone: ctx.organization.timezone,
+    });
+    return { ok: true, data: events };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudieron cargar los eventos del mes.",
     };
   }
 }

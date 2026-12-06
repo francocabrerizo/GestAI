@@ -6,12 +6,71 @@ import { getSignedAssetUrl, uploadAsset } from "@/shared/storage";
 import {
   normalizeEntryType,
   normalizeFinancialStatus,
+  summarizeBillingByCurrency,
   type BillingWorkspaceData,
   type FinancialDirection,
+  type FinancialEntrySummaryInput,
   type FinancialEntryType,
   type FinancialEntryViewItem,
   type FinancialStatus,
 } from "./domain";
+
+const LEDGER_PAGE_LIMIT = 300;
+const KPI_AGGREGATION_BATCH_SIZE = 1000;
+
+async function fetchAllEntriesForKpiSummary(
+  organizationId: string
+): Promise<{ rows: FinancialEntrySummaryInput[]; totalCount: number }> {
+  const supabase = await createServerSupabaseClient();
+  const rows: FinancialEntrySummaryInput[] = [];
+  let totalCount = 0;
+  let offset = 0;
+
+  while (true) {
+    const { data, error, count } = await supabase
+      .from("financial_entries")
+      .select(
+        "entry_type, direction, status, amount, net_amount, commission_amount, currency, contract_id, period_month",
+        offset === 0 ? { count: "exact" } : undefined
+      )
+      .eq("organization_id", organizationId)
+      .order("created_at", { ascending: false })
+      .range(offset, offset + KPI_AGGREGATION_BATCH_SIZE - 1);
+
+    if (error) {
+      throw new Error(
+        `Error al calcular totales de facturación: ${error.message}`
+      );
+    }
+
+    if (offset === 0 && typeof count === "number") {
+      totalCount = count;
+    }
+
+    const batch = data ?? [];
+    for (const row of batch) {
+      rows.push({
+        entryType: normalizeEntryType(row.entry_type),
+        direction: row.direction === "outflow" ? "outflow" : "inflow",
+        status: normalizeFinancialStatus(row.status),
+        amount: Number(row.amount),
+        netAmount: row.net_amount !== null ? Number(row.net_amount) : null,
+        commissionAmount:
+          row.commission_amount !== null ? Number(row.commission_amount) : null,
+        currency: normalizeCurrency(row.currency),
+        contractId: row.contract_id,
+        periodMonth: row.period_month,
+      });
+    }
+
+    if (batch.length < KPI_AGGREGATION_BATCH_SIZE) {
+      break;
+    }
+    offset += KPI_AGGREGATION_BATCH_SIZE;
+  }
+
+  return { rows, totalCount: totalCount || rows.length };
+}
 
 export async function getBillingWorkspaceData(params: {
   organizationId: string;
@@ -21,26 +80,28 @@ export async function getBillingWorkspaceData(params: {
 }): Promise<BillingWorkspaceData> {
   const supabase = await createServerSupabaseClient();
 
-  const [entriesRes, propertiesRes, contactsRes] = await Promise.all([
-    supabase
-      .from("financial_entries")
-      .select("*")
-      .eq("organization_id", params.organizationId)
-      .order("created_at", { ascending: false })
-      .limit(300),
-    supabase
-      .from("properties")
-      .select("id, title, code")
-      .eq("organization_id", params.organizationId)
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("contacts")
-      .select("id, full_name")
-      .eq("organization_id", params.organizationId)
-      .is("deleted_at", null)
-      .order("full_name", { ascending: true }),
-  ]);
+  const [entriesRes, kpiSummary, propertiesRes, contactsRes] =
+    await Promise.all([
+      supabase
+        .from("financial_entries")
+        .select("*")
+        .eq("organization_id", params.organizationId)
+        .order("created_at", { ascending: false })
+        .limit(LEDGER_PAGE_LIMIT),
+      fetchAllEntriesForKpiSummary(params.organizationId),
+      supabase
+        .from("properties")
+        .select("id, title, code")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("contacts")
+        .select("id, full_name")
+        .eq("organization_id", params.organizationId)
+        .is("deleted_at", null)
+        .order("full_name", { ascending: true }),
+    ]);
 
   if (entriesRes.error) {
     throw new Error(
@@ -58,57 +119,45 @@ export async function getBillingWorkspaceData(params: {
     (contactsRes.data ?? []).map((c) => [c.id, c.full_name])
   );
 
-  const entries: FinancialEntryViewItem[] = await Promise.all(
-    (entriesRes.data ?? []).map(async (row) => {
-      const [receiptSignedUrl, settlementPdfSignedUrl] = await Promise.all([
-        row.receipt_storage_path
-          ? getSignedAssetUrl(row.receipt_storage_path, {
-              expiresInSeconds: 60 * 30,
-            }).catch(() => null)
-          : Promise.resolve(null),
-        row.settlement_pdf_storage_path
-          ? getSignedAssetUrl(row.settlement_pdf_storage_path, {
-              expiresInSeconds: 60 * 30,
-            }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-
-      return {
-        id: row.id,
-        entryType: normalizeEntryType(row.entry_type),
-        direction: row.direction === "outflow" ? "outflow" : "inflow",
-        status: normalizeFinancialStatus(row.status),
-        periodMonth: row.period_month,
-        dueDate: row.due_date,
-        paidAt: row.paid_at,
-        amount: Number(row.amount),
-        currency: normalizeCurrency(row.currency),
-        commissionAmount:
-          row.commission_amount !== null ? Number(row.commission_amount) : null,
-        deductionsAmount:
-          row.deductions_amount !== null ? Number(row.deductions_amount) : null,
-        netAmount: row.net_amount !== null ? Number(row.net_amount) : null,
-        paymentMethod: row.payment_method,
-        description: row.description,
-        propertyId: row.property_id,
-        propertyTitle: row.property_id
-          ? propertyMap.get(row.property_id) ?? null
-          : null,
-        contactId: row.contact_id,
-        contactName: row.contact_id
-          ? contactMap.get(row.contact_id) ?? null
-          : null,
-        contractId: row.contract_id,
-        receiptSignedUrl,
-        settlementPdfSignedUrl,
-        settlementSentViaWhatsappAt: row.settlement_sent_via_whatsapp_at,
-        createdAt: row.created_at,
-      };
+  // Sin N+1 de firmado de Storage: exponemos flags booleanos y firmamos bajo demanda al abrir
+  const entries: FinancialEntryViewItem[] = (entriesRes.data ?? []).map(
+    (row) => ({
+      id: row.id,
+      entryType: normalizeEntryType(row.entry_type),
+      direction: row.direction === "outflow" ? "outflow" : "inflow",
+      status: normalizeFinancialStatus(row.status),
+      periodMonth: row.period_month,
+      dueDate: row.due_date,
+      paidAt: row.paid_at,
+      amount: Number(row.amount),
+      currency: normalizeCurrency(row.currency),
+      commissionAmount:
+        row.commission_amount !== null ? Number(row.commission_amount) : null,
+      deductionsAmount:
+        row.deductions_amount !== null ? Number(row.deductions_amount) : null,
+      netAmount: row.net_amount !== null ? Number(row.net_amount) : null,
+      paymentMethod: row.payment_method,
+      description: row.description,
+      propertyId: row.property_id,
+      propertyTitle: row.property_id
+        ? propertyMap.get(row.property_id) ?? null
+        : null,
+      contactId: row.contact_id,
+      contactName: row.contact_id
+        ? contactMap.get(row.contact_id) ?? null
+        : null,
+      contractId: row.contract_id,
+      hasReceipt: Boolean(row.receipt_storage_path),
+      hasSettlementPdf: Boolean(row.settlement_pdf_storage_path),
+      settlementSentViaWhatsappAt: row.settlement_sent_via_whatsapp_at,
+      createdAt: row.created_at,
     })
   );
 
   return {
     entries,
+    totalsByCurrency: summarizeBillingByCurrency(kpiSummary.rows),
+    totalEntriesCount: kpiSummary.totalCount,
     properties: (propertiesRes.data ?? []).map((p) => ({
       id: p.id,
       label: p.code ? `[${p.code}] ${p.title}` : p.title,
@@ -122,6 +171,37 @@ export async function getBillingWorkspaceData(params: {
     currentMonthIso: getOrgCurrentMonthIso(params.timezone),
     organizationTimezone: params.timezone,
   };
+}
+
+export async function getFinancialEntryDocumentSignedUrl(params: {
+  organizationId: string;
+  entryId: string;
+  kind: "receipt" | "settlement_pdf";
+}): Promise<string> {
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("financial_entries")
+    .select("id, receipt_storage_path, settlement_pdf_storage_path")
+    .eq("id", params.entryId)
+    .eq("organization_id", params.organizationId)
+    .maybeSingle();
+
+  if (error || !data) {
+    throw new Error("Movimiento financiero no encontrado.");
+  }
+
+  const storagePath =
+    params.kind === "settlement_pdf"
+      ? data.settlement_pdf_storage_path
+      : data.receipt_storage_path;
+
+  if (!storagePath) {
+    throw new Error("Este movimiento no tiene el documento adjunto.");
+  }
+
+  return getSignedAssetUrl(storagePath, {
+    expiresInSeconds: 60 * 15,
+  });
 }
 
 export async function createFinancialEntryRecord(params: {
@@ -223,6 +303,16 @@ export async function updateFinancialEntryStatusRecord(params: {
     throw new Error(
       `No se pudo actualizar el estado del movimiento: ${error.message}`
     );
+  }
+
+  // Si se anula una liquidación a propietario, liberar las órdenes de mantenimiento asociadas
+  // para que vuelvan a figurar pendientes en la próxima liquidación.
+  if (params.status === "canceled") {
+    await supabase
+      .from("work_orders")
+      .update({ settled_in_entry_id: null })
+      .eq("organization_id", params.organizationId)
+      .eq("settled_in_entry_id", params.entryId);
   }
 
   await recordAuditLog(

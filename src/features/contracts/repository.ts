@@ -15,6 +15,8 @@ import { getSignedAssetUrl, uploadAsset } from "@/shared/storage";
 import {
   calculateAdjustedRent,
   calculateOwnerSettlement,
+  fromCents,
+  toCents,
   type AdjustmentIndex,
   type ContractSettlementSummary,
   type ContractStatus,
@@ -66,10 +68,13 @@ export async function getLeasesWorkspaceData(params: {
         .limit(400),
       supabase
         .from("work_orders")
-        .select("contract_id, actual_cost, estimated_cost, charged_to, status")
+        .select(
+          "id, contract_id, actual_cost, estimated_cost, charged_to, status, currency, settled_in_entry_id"
+        )
         .eq("organization_id", params.organizationId)
         .eq("charged_to", "owner")
         .eq("status", "completed")
+        .is("settled_in_entry_id", null)
         .not("contract_id", "is", null),
       supabase
         .from("tenant_surveys")
@@ -139,14 +144,32 @@ export async function getLeasesWorkspaceData(params: {
     }
   }
 
-  const maintenanceByContract = new Map<string, number>();
+  const contractCurrencyMap = new Map<string, Currency>(
+    (contractsRes.data ?? []).map((row) => [
+      row.id,
+      normalizeCurrency(row.currency),
+    ])
+  );
+
+  const maintenanceCentsByContract = new Map<string, number>();
+  const maintenanceWorkOrderIdsByContract = new Map<string, string[]>();
   for (const wo of workOrdersRes.data ?? []) {
     if (!wo.contract_id) continue;
+    const contractCurrency = contractCurrencyMap.get(wo.contract_id);
+    if (!contractCurrency) continue;
+    // Evitar mezclar órdenes en otra moneda en la liquidación del contrato
+    if (normalizeCurrency(wo.currency) !== contractCurrency) continue;
+
     const cost = Number(wo.actual_cost ?? wo.estimated_cost ?? 0);
-    maintenanceByContract.set(
+    if (cost <= 0) continue;
+
+    maintenanceCentsByContract.set(
       wo.contract_id,
-      (maintenanceByContract.get(wo.contract_id) ?? 0) + cost
+      (maintenanceCentsByContract.get(wo.contract_id) ?? 0) + toCents(cost)
     );
+    const ids = maintenanceWorkOrderIdsByContract.get(wo.contract_id) ?? [];
+    ids.push(wo.id);
+    maintenanceWorkOrderIdsByContract.set(wo.contract_id, ids);
   }
 
   const surveysByContract = new Map<string, ContractSurveySummary[]>();
@@ -201,7 +224,11 @@ export async function getLeasesWorkspaceData(params: {
       ownerName: owner?.name ?? null,
       ownerPhone: owner?.phone ?? null,
       paidCurrentMonth: paidCurrentMonthContracts.has(row.id),
-      pendingOwnerMaintenanceTotal: maintenanceByContract.get(row.id) ?? 0,
+      pendingOwnerMaintenanceTotal: fromCents(
+        maintenanceCentsByContract.get(row.id) ?? 0
+      ),
+      pendingOwnerMaintenanceWorkOrderIds:
+        maintenanceWorkOrderIdsByContract.get(row.id) ?? [],
       settlements: settlementsByContract.get(row.id) ?? [],
       surveys: surveysByContract.get(row.id) ?? [],
     };
@@ -513,6 +540,7 @@ export async function generateOwnerSettlementRecord(params: {
   deductionsAmount: number;
   deductionsNote?: string;
   sendViaWhatsApp: boolean;
+  settledWorkOrderIds?: string[];
 }): Promise<{
   entryId: string;
   pdfSignedUrl: string;
@@ -704,24 +732,33 @@ export async function generateOwnerSettlementRecord(params: {
     );
   }
 
-  // Registrar comisión inmobiliaria separada si > 0
-  if (calc.commissionAmount > 0) {
-    await supabase.from("financial_entries").insert({
-      organization_id: params.organizationId,
-      contract_id: contract.id,
-      property_id: contract.property_id,
-      contact_id: contract.owner_contact_id,
-      entry_type: "commission_income",
-      direction: "inflow",
-      status: "paid",
-      period_month: `${params.periodMonth}-01`,
-      paid_at: nowIso,
-      amount: calc.commissionAmount,
-      net_amount: calc.commissionAmount,
-      currency,
-      description: `Comisión administración ${params.periodMonth} (${params.commissionPct}%) — ${propertyLabel}`,
-      created_by: params.actorUserId,
-    });
+  // Convención contable única:
+  // `rent_income` (+alquiler bruto) - `owner_settlement` (-neto transferido al propietario)
+  // - `maintenance_expense` (-gastos abonados) ya retiene exactamente 1× la comisión
+  // (`owner_settlement.commission_amount`). NO insertamos un `commission_income` duplicado
+  // para la liquidación mensual; `commission_income` queda reservado a honorarios independientes.
+
+  // Marcar exactamente las órdenes de mantenimiento incluidas en esta liquidación
+  // (filtrando por tenant, contrato, moneda y `settled_in_entry_id IS NULL` para no absorber
+  // órdenes completadas con posterioridad).
+  const candidateWorkOrderIds = Array.from(
+    new Set((params.settledWorkOrderIds ?? []).filter(Boolean))
+  );
+  let markedWorkOrderIds: string[] = [];
+  if (calc.deductionsAmount > 0 && candidateWorkOrderIds.length > 0) {
+    const { data: settledRows } = await supabase
+      .from("work_orders")
+      .update({ settled_in_entry_id: entry.id })
+      .eq("organization_id", params.organizationId)
+      .eq("contract_id", contract.id)
+      .eq("charged_to", "owner")
+      .eq("status", "completed")
+      .eq("currency", currency)
+      .is("settled_in_entry_id", null)
+      .in("id", candidateWorkOrderIds)
+      .select("id");
+
+    markedWorkOrderIds = (settledRows ?? []).map((row) => row.id);
   }
 
   await recordAuditLog(
@@ -736,6 +773,9 @@ export async function generateOwnerSettlementRecord(params: {
         contract_id: contract.id,
         period_month: params.periodMonth,
         net_owner_amount: calc.netOwnerAmount,
+        commission_amount: calc.commissionAmount,
+        deductions_amount: calc.deductionsAmount,
+        settled_work_order_ids: markedWorkOrderIds,
         currency,
         pdf_storage_path: uploaded.storagePath,
         whatsapp_sent: whatsappSent,

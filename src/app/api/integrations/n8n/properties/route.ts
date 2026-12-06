@@ -10,6 +10,7 @@ import {
   type PropertyOperationType,
 } from "@/shared/db/types";
 import { deleteAsset, uploadAsset } from "@/shared/storage";
+import { fetchSafeRemoteBinary } from "@/shared/lib/safe-remote-fetch";
 import {
   derivePropertyCategory,
   normalizeAreaUnit,
@@ -68,37 +69,6 @@ function verifyN8nSecret(request: NextRequest): {
 function normalizePhoneDigits(phone: string | null | undefined): string {
   if (!phone) return "";
   return phone.replace(/[^\d]/g, "");
-}
-
-function isPrivateOrBlockedHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (
-    lower === "localhost" ||
-    lower === "::1" ||
-    lower === "[::1]" ||
-    lower.endsWith(".local") ||
-    lower.endsWith(".internal")
-  ) {
-    return true;
-  }
-
-  const ipv4Match = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 192 && b === 168) ||
-      (a === 172 && b >= 16 && b <= 31)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 function inferMimeType(
@@ -176,66 +146,30 @@ async function resolveMediaBinary(
   }
 
   if (item.url) {
-    let parsedUrl: URL;
+    let fetched;
     try {
-      parsedUrl = new URL(item.url);
-    } catch {
-      throw new Error(`Archivo #${index + 1}: URL inválida.`);
-    }
-
-    if (parsedUrl.protocol !== "https:") {
-      throw new Error(
-        `Archivo #${index + 1}: solo se permiten URLs HTTPS públicas.`
-      );
-    }
-    if (isPrivateOrBlockedHost(parsedUrl.hostname)) {
-      throw new Error(`Archivo #${index + 1}: host de descarga no permitido.`);
-    }
-
-    const response = await fetch(parsedUrl.toString(), {
-      method: "GET",
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `Archivo #${index + 1}: descarga fallida (HTTP ${response.status}).`
-      );
-    }
-
-    const contentLengthHeader = response.headers.get("content-length");
-    if (contentLengthHeader && Number(contentLengthHeader) > MAX_MEDIA_BYTES) {
-      throw new Error(`Archivo #${index + 1}: supera el límite de 15 MB.`);
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    if (arrayBuffer.byteLength === 0) {
-      throw new Error(`Archivo #${index + 1}: archivo descargado vacío.`);
-    }
-    if (arrayBuffer.byteLength > MAX_MEDIA_BYTES) {
-      throw new Error(`Archivo #${index + 1}: supera el límite de 15 MB.`);
-    }
-
-    const urlFilename = parsedUrl.pathname.split("/").pop() || undefined;
-    const mimeType = inferMimeType(
-      item.mimeType,
-      item.filename ?? urlFilename,
-      response.headers.get("content-type")
-    );
-    if (!mimeType) {
-      throw new Error(
-        `Archivo #${index + 1}: tipo de archivo no admitido (solo JPG, PNG, WEBP, AVIF o PDF).`
-      );
+      fetched = await fetchSafeRemoteBinary(item.url, {
+        allowedMimeTypes: ALLOWED_MEDIA_MIMES,
+        maxBytes: MAX_MEDIA_BYTES,
+        timeoutMs: 15_000,
+        maxRedirects: 2,
+        explicitMimeType: item.mimeType ?? null,
+        fallbackFileName: item.filename ?? null,
+      });
+    } catch (error) {
+      const reason =
+        error instanceof Error ? error.message : "descarga remota bloqueada";
+      throw new Error(`Archivo #${index + 1}: ${reason}`);
     }
 
     const fileName =
       item.filename?.trim() ||
-      urlFilename ||
-      `whatsapp-photo-${index + 1}.${defaultExtensionForMime(mimeType)}`;
+      fetched.fileName ||
+      `whatsapp-photo-${index + 1}.${defaultExtensionForMime(fetched.mimeType)}`;
 
     return {
-      bytes: new Uint8Array(arrayBuffer),
-      mimeType,
+      bytes: fetched.bytes,
+      mimeType: fetched.mimeType,
       fileName,
     };
   }

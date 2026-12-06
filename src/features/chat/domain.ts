@@ -129,12 +129,37 @@ export function normalizeDeliveryStatus(
   return "sent";
 }
 
+export type ChatContentType =
+  | "text"
+  | "image"
+  | "document"
+  | "audio"
+  | "template";
+
+export function normalizeChatContentType(
+  value: string | null | undefined
+): ChatContentType {
+  if (
+    value === "text" ||
+    value === "image" ||
+    value === "document" ||
+    value === "audio" ||
+    value === "template"
+  ) {
+    return value;
+  }
+  return "text";
+}
+
 export interface ChatMessageItem {
   id: string;
   conversationId: string;
   direction: "inbound" | "outbound";
   senderType: "contact" | "user" | "ai_agent" | "system";
   senderDisplayName: string;
+  contentType: ChatContentType;
+  hasMedia: boolean;
+  mediaFileName: string | null;
   body: string;
   deliveryStatus: ChatDeliveryStatus;
   createdAt: string;
