@@ -26,6 +26,7 @@ import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { shiftIsoDateDays } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { normalizeSearchText } from "@/shared/lib/search";
 import {
   Badge,
   Button,
@@ -44,11 +45,10 @@ import {
   uploadContactAvatarAction,
 } from "../actions";
 import {
-  CONTACT_CATEGORY_LABELS,
+  CONTACT_ROLE_BADGE_CLASSES,
   CONTACT_ROLE_LABELS,
   CONTACT_STATUS_LABELS,
   getContactInitials,
-  type ContactCategoryFilter,
   type ContactHistoryData,
   type ContactListItem,
   type ContactStatus,
@@ -77,21 +77,14 @@ type OptimisticContactPatch = Partial<
   >
 >;
 
-const CATEGORY_FILTERS: ContactCategoryFilter[] = [
-  "all",
-  "purchased",
-  "for_sale",
-  "rented",
-  "for_rent",
-];
-
 const ROLE_FILTERS: Array<{ id: "all" | ContactRole; label: string }> = [
   { id: "all", label: "Todos" },
-  { id: "lead", label: "Leads" },
   { id: "owner", label: "Propietarios" },
   { id: "tenant", label: "Inquilinos" },
+  { id: "lead", label: "Leads" },
   { id: "buyer", label: "Compradores" },
   { id: "provider", label: "Proveedores" },
+  { id: "other", label: "Otros" },
 ];
 
 const STATUS_BADGE_VARIANT: Record<ContactStatus, BadgeVariant> = {
@@ -122,9 +115,7 @@ export function ContactsClientView({
   const toast = useToast();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Filtros y orden (RF-01)
-  const [categoryFilter, setCategoryFilter] =
-    useState<ContactCategoryFilter>("all");
+  // Filtros y orden (solo Rol + agente + búsqueda + orden)
   const [roleFilter, setRoleFilter] = useState<"all" | ContactRole>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
@@ -179,23 +170,7 @@ export function ContactsClientView({
       });
   }, [contacts, optimisticPatches, optimisticDeletedIds]);
 
-  // Contadores reales en vivo para Operación y Rol (RF-01)
-  const categoryCounts = useMemo(() => {
-    const counts: Record<ContactCategoryFilter, number> = {
-      all: visibleContacts.length,
-      purchased: 0,
-      for_sale: 0,
-      rented: 0,
-      for_rent: 0,
-    };
-    for (const c of visibleContacts) {
-      if (c.categoryTag !== "none") {
-        counts[c.categoryTag] += 1;
-      }
-    }
-    return counts;
-  }, [visibleContacts]);
-
+  // Contadores reales en vivo por Rol
   const roleCounts = useMemo(() => {
     const counts: Record<"all" | ContactRole, number> = {
       all: visibleContacts.length,
@@ -215,20 +190,16 @@ export function ContactsClientView({
   }, [visibleContacts]);
 
   const hasActiveFilters =
-    categoryFilter !== "all" ||
     roleFilter !== "all" ||
     agentFilter !== "all" ||
     sortBy !== "newest" ||
     search.trim().length > 0;
 
-  // Filtrado y ordenamiento en tiempo real
+  // Filtrado y ordenamiento en tiempo real (con búsqueda por dirección tolerante a tildes)
   const filteredContacts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeSearchText(search);
 
     const filtered = visibleContacts.filter((c) => {
-      if (categoryFilter !== "all" && c.categoryTag !== categoryFilter) {
-        return false;
-      }
       if (roleFilter !== "all" && !c.contactRoles.includes(roleFilter)) {
         return false;
       }
@@ -243,18 +214,20 @@ export function ContactsClientView({
         return false;
       }
       if (q) {
-        const haystack = [
-          c.fullName,
-          c.email,
-          c.phone,
-          c.nationalId,
-          c.instagramHandle,
-          c.assignedAgentName,
-          ...c.tags,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
+        const haystack = normalizeSearchText(
+          [
+            c.fullName,
+            c.email,
+            c.phone,
+            c.nationalId,
+            c.instagramHandle,
+            c.assignedAgentName,
+            ...c.tags,
+            ...c.linkedPropertyAddresses,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        );
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -281,14 +254,7 @@ export function ContactsClientView({
       if (!bDue) return -1;
       return aDue.localeCompare(bDue);
     });
-  }, [
-    visibleContacts,
-    categoryFilter,
-    roleFilter,
-    agentFilter,
-    search,
-    sortBy,
-  ]);
+  }, [visibleContacts, roleFilter, agentFilter, search, sortBy]);
 
   const selectedContact = useMemo(() => {
     if (!selectedContactId) return null;
@@ -324,7 +290,6 @@ export function ContactsClientView({
   }
 
   function clearAllFilters() {
-    setCategoryFilter("all");
     setRoleFilter("all");
     setAgentFilter("all");
     setSortBy("newest");
@@ -586,39 +551,8 @@ export function ContactsClientView({
         }
       />
 
-      {/* Chips horizontales desplazables en móvil y tablet (<xl) con contadores reales */}
-      <div className="space-y-2 xl:hidden">
-        <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1">
-          {CATEGORY_FILTERS.map((cat) => {
-            const active = categoryFilter === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97]",
-                  active
-                    ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
-                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                )}
-              >
-                <span>{CONTACT_CATEGORY_LABELS[cat]}</span>
-                <span
-                  className={cn(
-                    "font-mono text-[11px] tabular-nums",
-                    active
-                      ? "text-white/85 dark:text-[#090A0A]/80"
-                      : "text-[var(--text-muted)]"
-                  )}
-                >
-                  {categoryCounts[cat]}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
+      {/* Chips horizontales desplazables en móvil y tablet (<xl) — solo Rol con contadores */}
+      <div className="xl:hidden">
         <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1">
           {ROLE_FILTERS.map((rf) => {
             const active = roleFilter === rf.id;
@@ -628,14 +562,21 @@ export function ContactsClientView({
                 type="button"
                 onClick={() => setRoleFilter(rf.id)}
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.97]",
                   active
-                    ? "border border-emerald-500/40 bg-emerald-500/14 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-400/14 dark:text-emerald-300"
-                    : "border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 )}
               >
                 <span>{rf.label}</span>
-                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                <span
+                  className={cn(
+                    "font-mono text-[11px] tabular-nums",
+                    active
+                      ? "text-white/85 dark:text-[#090A0A]/80"
+                      : "text-[var(--text-muted)]"
+                  )}
+                >
                   {roleCounts[rf.id]}
                 </span>
               </button>
@@ -646,23 +587,22 @@ export function ContactsClientView({
             <button
               type="button"
               onClick={clearAllFilters}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
             >
               <RotateCcw className="h-3 w-3" />
-              Limpiar filtros
+              Limpiar
             </button>
           ) : null}
         </div>
       </div>
 
-      {/* Layout limpio de 2 zonas: Sub-barra compacta + Grilla amplia */}
+      {/* Layout limpio de 2 zonas: Sub-barra compacta (solo Rol) + Grilla amplia */}
       <div className="flex flex-col gap-5 xl:flex-row xl:items-start">
-        {/* RF-01: Sub-barra lateral de filtros (Desktop xl+) */}
         <aside className="hidden space-y-4 xl:sticky xl:top-6 xl:block xl:w-[224px] xl:shrink-0">
           <SurfaceCard padding="sm" className="space-y-3">
             <div className="flex items-center justify-between px-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Operación
+                Rol
               </p>
               {hasActiveFilters ? (
                 <button
@@ -674,45 +614,6 @@ export function ContactsClientView({
                 </button>
               ) : null}
             </div>
-
-            <nav aria-label="Filtrar por operación" className="space-y-1">
-              {CATEGORY_FILTERS.map((cat) => {
-                const active = categoryFilter === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat)}
-                    className={cn(
-                      "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
-                      active
-                        ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    )}
-                  >
-                    <span className="truncate">
-                      {CONTACT_CATEGORY_LABELS[cat]}
-                    </span>
-                    <span
-                      className={cn(
-                        "font-mono text-[11px] tabular-nums",
-                        active
-                          ? "text-white/90 dark:text-[#090A0A]/80"
-                          : "text-[var(--text-muted)]"
-                      )}
-                    >
-                      {categoryCounts[cat]}
-                    </span>
-                  </button>
-                );
-              })}
-            </nav>
-          </SurfaceCard>
-
-          <SurfaceCard padding="sm" className="space-y-2.5">
-            <p className="px-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Rol
-            </p>
             <nav aria-label="Filtrar por rol" className="space-y-1">
               {ROLE_FILTERS.map((rf) => {
                 const active = roleFilter === rf.id;
@@ -722,14 +623,21 @@ export function ContactsClientView({
                     type="button"
                     onClick={() => setRoleFilter(rf.id)}
                     className={cn(
-                      "flex w-full items-center justify-between rounded-2xl px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                      "flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
                       active
-                        ? "bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300"
+                        ? "bg-emerald-600 text-white shadow-[var(--accent-glow)] dark:bg-emerald-400 dark:text-[#090A0A]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     )}
                   >
                     <span className="truncate">{rf.label}</span>
-                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                    <span
+                      className={cn(
+                        "font-mono text-[11px] tabular-nums",
+                        active
+                          ? "text-white/90 dark:text-[#090A0A]/80"
+                          : "text-[var(--text-muted)]"
+                      )}
+                    >
                       {roleCounts[rf.id]}
                     </span>
                   </button>
@@ -749,7 +657,7 @@ export function ContactsClientView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar por nombre, teléfono, correo, DNI o etiqueta..."
+                placeholder="Buscar por nombre, dirección de propiedad, teléfono, correo, DNI o etiqueta..."
                 className="h-10 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-10 pr-12 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-emerald-500/60 focus:outline-none"
               />
               {search ? (
@@ -910,12 +818,15 @@ export function ContactsClientView({
                           </Badge>
                         </div>
 
-                        {/* Pills de rol */}
+                        {/* Pills de rol con color semántico diferenciado */}
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {contact.contactRoles.map((role) => (
                             <span
                               key={role}
-                              className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300"
+                              className={cn(
+                                "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                                CONTACT_ROLE_BADGE_CLASSES[role]
+                              )}
                             >
                               {CONTACT_ROLE_LABELS[role]}
                             </span>

@@ -25,6 +25,24 @@ export const CONTACT_ROLE_LABELS: Record<ContactRole, string> = {
   other: "Otro",
 };
 
+/**
+ * Colores semánticos sobrios y accesibles (AA en Dark y Light Mode) por rol de contacto.
+ */
+export const CONTACT_ROLE_BADGE_CLASSES: Record<ContactRole, string> = {
+  owner:
+    "border border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/14 dark:text-emerald-300",
+  tenant:
+    "border border-amber-500/30 bg-amber-500/12 text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/14 dark:text-amber-300",
+  lead:
+    "border border-sky-500/30 bg-sky-500/12 text-sky-700 dark:border-sky-400/25 dark:bg-sky-400/14 dark:text-sky-300",
+  buyer:
+    "border border-violet-500/30 bg-violet-500/12 text-violet-700 dark:border-violet-400/25 dark:bg-violet-400/14 dark:text-violet-300",
+  provider:
+    "border border-slate-400/35 bg-slate-500/10 text-slate-700 dark:border-slate-400/25 dark:bg-slate-400/14 dark:text-slate-300",
+  other:
+    "border border-zinc-300/80 bg-zinc-200/60 text-zinc-700 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-zinc-300",
+};
+
 export const CONTACT_CATEGORY_LABELS: Record<ContactCategoryFilter, string> = {
   all: "Todos",
   purchased: "Compradas",
@@ -122,6 +140,8 @@ export interface ContactListItem {
   lastPaidPayment: ContactPaymentSnapshot | null;
   nextDuePayment: ContactPaymentSnapshot | null;
   conversationId: string | null;
+  /** Direcciones/títulos de propiedades donde figura como propietario o inquilino activo (búsqueda directa). */
+  linkedPropertyAddresses: string[];
   createdAt: string;
 }
 

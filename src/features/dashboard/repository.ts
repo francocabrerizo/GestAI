@@ -60,7 +60,7 @@ export async function getDashboardReferenceCatalog(
       .limit(100),
     supabase
       .from("organization_members")
-      .select("user_id, users(id, full_name)")
+      .select("user_id, users!organization_members_user_id_fkey(id, full_name)")
       .eq("organization_id", organizationId)
       .eq("is_active", true),
   ]);

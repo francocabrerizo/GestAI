@@ -84,6 +84,7 @@ interface PropertiesClientViewProps {
   defaultCurrency: Currency;
   organizationName: string;
   organizationTimezone: string;
+  initialPropertyId?: string;
 }
 
 type SortOption = "newest" | "price_asc" | "price_desc";
@@ -132,6 +133,7 @@ export function PropertiesClientView({
   defaultCurrency,
   organizationName,
   organizationTimezone,
+  initialPropertyId,
 }: PropertiesClientViewProps) {
   const router = useRouter();
   const toast = useToast();
@@ -158,8 +160,12 @@ export function PropertiesClientView({
   >({});
 
   // Ventana modal dedicada de propiedad (reemplaza panel fijo derecho)
+  const validInitialPropertyId =
+    initialPropertyId && properties.some((p) => p.id === initialPropertyId)
+      ? initialPropertyId
+      : null;
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(
-    null
+    validInitialPropertyId
   );
   const [detailModalTab, setDetailModalTab] =
     useState<PropertyDetailTab>("summary");
@@ -341,6 +347,14 @@ export function PropertiesClientView({
       });
     }
   }, []);
+
+  const initialFetchDoneRef = useRef(false);
+  useEffect(() => {
+    if (validInitialPropertyId && !initialFetchDoneRef.current) {
+      initialFetchDoneRef.current = true;
+      void fetchPropertyDetail(validInitialPropertyId);
+    }
+  }, [validInitialPropertyId, fetchPropertyDetail]);
 
   // Atajo `/` para enfocar el buscador local (sin tocar AppShell)
   useEffect(() => {

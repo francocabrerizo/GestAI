@@ -43,6 +43,7 @@ interface TeamClientViewProps {
   roles: RoleWithPermissions[];
   members: TeamMemberItem[];
   messages: TeamMessageItem[];
+  initialDirectUserId?: string;
 }
 
 export function TeamClientView({
@@ -55,16 +56,26 @@ export function TeamClientView({
   roles,
   members,
   messages,
+  initialDirectUserId,
 }: TeamClientViewProps) {
+  const validInitialDm =
+    initialDirectUserId &&
+    initialDirectUserId !== currentUserId &&
+    members.some((m) => m.isActive && m.userId === initialDirectUserId)
+      ? initialDirectUserId
+      : null;
+
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [createMemberOpen, setCreateMemberOpen] = useState(false);
 
   // Estado del chat interno de equipo (panel derecho)
-  const [chatScope, setChatScope] = useState<"general" | "direct">("general");
+  const [chatScope, setChatScope] = useState<"general" | "direct">(
+    validInitialDm ? "direct" : "general"
+  );
   const [directRecipientId, setDirectRecipientId] = useState<string | null>(
-    null
+    validInitialDm
   );
 
   // Estado del modal de detalle/gestión/historial/tarea de miembro
@@ -454,6 +465,7 @@ export function TeamClientView({
             open={roleModalOpen}
             onClose={() => setRoleModalOpen(false)}
             roles={roles}
+            actorIsOwner={actorIsOwner}
           />
 
           <CreateMemberModal

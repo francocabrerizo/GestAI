@@ -8,7 +8,13 @@ import { getAuthContext } from "@/shared/auth/session";
 import { getLeasesWorkspaceData } from "../repository";
 import { LeasesClientView } from "./LeasesClientView";
 
-export async function LeasesWorkspace() {
+export async function LeasesWorkspace({
+  initialContractId,
+  initialPropertyId,
+}: {
+  initialContractId?: string;
+  initialPropertyId?: string;
+} = {}) {
   const auth = await getAuthContext();
 
   if (
@@ -41,6 +47,8 @@ export async function LeasesWorkspace() {
     <LeasesClientView
       data={data}
       canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
+      initialContractId={initialContractId}
+      initialPropertyId={initialPropertyId}
     />
   );
 }

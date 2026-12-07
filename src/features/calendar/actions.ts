@@ -14,9 +14,12 @@ import {
   createCalendarEventRecord,
   findCalendarConflicts,
   listCalendarEventsForMonth,
+  listCalendarEventsForRange,
+  sendCalendarEventReminderRecord,
   updateCalendarEventRecord,
   updateCalendarEventStatusRecord,
   type CalendarConflictSummary,
+  type SendCalendarReminderResult,
 } from "./repository";
 import {
   createCalendarEventSchema,
@@ -33,6 +36,10 @@ export interface CalendarMutationResult<T = void> {
   conflicts?: CalendarConflictSummary[];
   error?: string;
 }
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function createCalendarEventAction(
   input: CreateCalendarEventInput
@@ -262,6 +269,82 @@ export async function getCalendarMonthEventsAction(input: {
         error instanceof Error
           ? error.message
           : "No se pudieron cargar los eventos del mes.",
+    };
+  }
+}
+
+export async function getCalendarRangeEventsAction(input: {
+  startIsoDate: string;
+  endIsoDate: string;
+}): Promise<CalendarMutationResult<CalendarEventViewItem[]>> {
+  const ctx = await getAuthContext();
+  if (
+    !hasAnyPermission(ctx, [
+      PERMISSIONS.CALENDAR_READ,
+      PERMISSIONS.CALENDAR_WRITE,
+    ])
+  ) {
+    return { ok: false, error: "Sin permisos para consultar el calendario." };
+  }
+
+  if (
+    !ISO_DATE_REGEX.test(input.startIsoDate) ||
+    !ISO_DATE_REGEX.test(input.endIsoDate) ||
+    input.endIsoDate < input.startIsoDate
+  ) {
+    return { ok: false, error: "Rango de fechas inválido." };
+  }
+
+  try {
+    const events = await listCalendarEventsForRange({
+      organizationId: ctx.organization.id,
+      startIsoDate: input.startIsoDate,
+      endIsoDate: input.endIsoDate,
+      timezone: ctx.organization.timezone,
+    });
+    return { ok: true, data: events };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudieron cargar los eventos de la semana.",
+    };
+  }
+}
+
+export async function sendCalendarEventReminderAction(
+  eventId: string
+): Promise<CalendarMutationResult<SendCalendarReminderResult>> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.CALENDAR_WRITE);
+
+  if (!UUID_REGEX.test(eventId)) {
+    return { ok: false, error: "Identificador de evento inválido." };
+  }
+
+  try {
+    const result = await sendCalendarEventReminderRecord({
+      organizationId: ctx.organization.id,
+      organizationName: ctx.organization.name,
+      actorUserId: ctx.user.id,
+      eventId,
+      timezone: ctx.organization.timezone,
+    });
+
+    if (result.sent) {
+      revalidatePath("/calendar");
+    }
+
+    return { ok: true, data: result };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo procesar el recordatorio.",
     };
   }
 }

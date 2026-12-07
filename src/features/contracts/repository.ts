@@ -39,50 +39,70 @@ export async function getLeasesWorkspaceData(params: {
   const currentMonthIso = getOrgCurrentMonthIso(params.timezone);
   const currentPeriodDate = getOrgPeriodMonthDate(params.timezone);
 
-  const [contractsRes, propertiesRes, contactsRes, entriesRes, workOrdersRes, surveysRes] =
-    await Promise.all([
-      supabase
-        .from("contracts")
-        .select("*")
-        .eq("organization_id", params.organizationId)
-        .is("deleted_at", null)
-        .order("end_date", { ascending: true }),
-      supabase
-        .from("properties")
-        .select("id, title, code, address_line, owner_contact_id, operation_type")
-        .eq("organization_id", params.organizationId)
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("contacts")
-        .select("id, full_name, phone, email, contact_roles")
-        .eq("organization_id", params.organizationId)
-        .is("deleted_at", null)
-        .order("full_name", { ascending: true }),
-      supabase
-        .from("financial_entries")
-        .select("*")
-        .eq("organization_id", params.organizationId)
-        .not("contract_id", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(400),
-      supabase
-        .from("work_orders")
-        .select(
-          "id, contract_id, actual_cost, estimated_cost, charged_to, status, currency, settled_in_entry_id"
-        )
-        .eq("organization_id", params.organizationId)
-        .eq("charged_to", "owner")
-        .eq("status", "completed")
-        .is("settled_in_entry_id", null)
-        .not("contract_id", "is", null),
-      supabase
-        .from("tenant_surveys")
-        .select("*")
-        .eq("organization_id", params.organizationId)
-        .order("scheduled_send_at", { ascending: false })
-        .limit(200),
-    ]);
+  const [
+    contractsRes,
+    propertiesRes,
+    contactsRes,
+    currentMonthRentRes,
+    settlementsRes,
+    workOrdersRes,
+    surveysRes,
+  ] = await Promise.all([
+    supabase
+      .from("contracts")
+      .select("*")
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null)
+      .order("end_date", { ascending: true }),
+    supabase
+      .from("properties")
+      .select("id, title, code, address_line, owner_contact_id, operation_type")
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("contacts")
+      .select("id, full_name, phone, email, contact_roles")
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null)
+      .order("full_name", { ascending: true }),
+    supabase
+      .from("financial_entries")
+      .select("contract_id, status, amount, currency")
+      .eq("organization_id", params.organizationId)
+      .eq("entry_type", "rent_income")
+      .eq("period_month", currentPeriodDate)
+      .neq("status", "canceled")
+      .not("contract_id", "is", null),
+    supabase
+      .from("financial_entries")
+      .select(
+        "id, contract_id, period_month, amount, commission_amount, deductions_amount, net_amount, currency, settlement_pdf_storage_path, settlement_sent_via_whatsapp_at, created_at"
+      )
+      .eq("organization_id", params.organizationId)
+      .eq("entry_type", "owner_settlement")
+      .neq("status", "canceled")
+      .not("contract_id", "is", null)
+      .order("period_month", { ascending: false, nullsFirst: false })
+      .order("created_at", { ascending: false })
+      .limit(600),
+    supabase
+      .from("work_orders")
+      .select(
+        "id, contract_id, actual_cost, estimated_cost, charged_to, status, currency, settled_in_entry_id"
+      )
+      .eq("organization_id", params.organizationId)
+      .eq("charged_to", "owner")
+      .eq("status", "completed")
+      .is("settled_in_entry_id", null)
+      .not("contract_id", "is", null),
+    supabase
+      .from("tenant_surveys")
+      .select("*")
+      .eq("organization_id", params.organizationId)
+      .order("scheduled_send_at", { ascending: false })
+      .limit(200),
+  ]);
 
   if (contractsRes.error) {
     throw new Error(
@@ -108,40 +128,30 @@ export async function getLeasesWorkspaceData(params: {
   );
 
   const paidCurrentMonthContracts = new Set<string>();
-  const settlementsByContract = new Map<string, ContractSettlementSummary[]>();
-
-  for (const entry of entriesRes.data ?? []) {
-    if (!entry.contract_id) continue;
-    if (
-      entry.entry_type === "rent_income" &&
-      entry.status === "paid" &&
-      entry.period_month === currentPeriodDate
-    ) {
+  for (const entry of currentMonthRentRes.data ?? []) {
+    if (entry.contract_id && entry.status === "paid") {
       paidCurrentMonthContracts.add(entry.contract_id);
     }
+  }
 
-    if (entry.entry_type === "owner_settlement") {
-      const pdfSignedUrl = entry.settlement_pdf_storage_path
-        ? await getSignedAssetUrl(entry.settlement_pdf_storage_path, {
-            expiresInSeconds: 60 * 30,
-          }).catch(() => null)
-        : null;
-
-      const list = settlementsByContract.get(entry.contract_id) ?? [];
-      list.push({
-        id: entry.id,
-        periodMonth: entry.period_month,
-        grossAmount: Number(entry.amount),
-        commissionAmount: Number(entry.commission_amount ?? 0),
-        deductionsAmount: Number(entry.deductions_amount ?? 0),
-        netAmount: Number(entry.net_amount ?? entry.amount),
-        currency: normalizeCurrency(entry.currency),
-        pdfSignedUrl,
-        sentViaWhatsAppAt: entry.settlement_sent_via_whatsapp_at,
-        createdAt: entry.created_at,
-      });
-      settlementsByContract.set(entry.contract_id, list);
-    }
+  // Firma de PDFs diferida bajo demanda (cero N+1 de Storage en SSR)
+  const settlementsByContract = new Map<string, ContractSettlementSummary[]>();
+  for (const entry of settlementsRes.data ?? []) {
+    if (!entry.contract_id) continue;
+    const list = settlementsByContract.get(entry.contract_id) ?? [];
+    list.push({
+      id: entry.id,
+      periodMonth: entry.period_month,
+      grossAmount: Number(entry.amount),
+      commissionAmount: Number(entry.commission_amount ?? 0),
+      deductionsAmount: Number(entry.deductions_amount ?? 0),
+      netAmount: Number(entry.net_amount ?? entry.amount),
+      currency: normalizeCurrency(entry.currency),
+      hasPdf: Boolean(entry.settlement_pdf_storage_path),
+      sentViaWhatsAppAt: entry.settlement_sent_via_whatsapp_at,
+      createdAt: entry.created_at,
+    });
+    settlementsByContract.set(entry.contract_id, list);
   }
 
   const contractCurrencyMap = new Map<string, Currency>(
@@ -854,4 +864,33 @@ export async function recordTenantSurveyResponseRecord(params: {
     },
     supabase
   );
+}
+
+/**
+ * Firma bajo demanda el PDF privado de una liquidación al propietario,
+ * eliminando el cuello de botella N+1 durante el renderizado inicial de /leases.
+ */
+export async function getSettlementPdfSignedUrl(params: {
+  organizationId: string;
+  entryId: string;
+}): Promise<string> {
+  const supabase = await createServerSupabaseClient();
+
+  const { data, error } = await supabase
+    .from("financial_entries")
+    .select("id, period_month, settlement_pdf_storage_path")
+    .eq("id", params.entryId)
+    .eq("organization_id", params.organizationId)
+    .eq("entry_type", "owner_settlement")
+    .maybeSingle();
+
+  if (error || !data || !data.settlement_pdf_storage_path) {
+    throw new Error("El PDF de esta liquidación no está disponible.");
+  }
+
+  const periodSlug = data.period_month ? data.period_month.slice(0, 7) : "periodo";
+  return getSignedAssetUrl(data.settlement_pdf_storage_path, {
+    expiresInSeconds: 60 * 15,
+    downloadFileName: `liquidacion-${periodSlug}.pdf`,
+  });
 }

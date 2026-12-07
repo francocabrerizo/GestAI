@@ -8,7 +8,11 @@ import { getAuthContext } from "@/shared/auth/session";
 import { getMaintenanceWorkspaceData } from "../repository";
 import { MaintenanceClientView } from "./MaintenanceClientView";
 
-export async function MaintenanceWorkspace() {
+export async function MaintenanceWorkspace({
+  initialWorkOrderId,
+}: {
+  initialWorkOrderId?: string;
+} = {}) {
   const auth = await getAuthContext();
 
   if (
@@ -39,5 +43,11 @@ export async function MaintenanceWorkspace() {
     timezone: auth.organization.timezone,
   });
 
-  return <MaintenanceClientView data={data} />;
+  return (
+    <MaintenanceClientView
+      data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
+      initialWorkOrderId={initialWorkOrderId}
+    />
+  );
 }

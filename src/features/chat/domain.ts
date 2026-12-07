@@ -1,4 +1,5 @@
 import type { Currency } from "@/shared/db/types";
+import { normalizeSearchText } from "@/shared/lib/search";
 
 export type ChatChannel =
   | "whatsapp"
@@ -9,6 +10,7 @@ export type ChatChannel =
   | "sms";
 
 export type ChatAiMode = "ai_active" | "human_takeover";
+export type ChatUrgency = "urgent" | "high" | "normal";
 export type ChatDeliveryStatus =
   | "queued"
   | "sent"
@@ -45,7 +47,7 @@ export const CHANNEL_META: Record<ChatChannel, ChannelMeta> = {
     key: "portal",
     label: "Portal",
     badgeClass:
-      "border-amber-500/25 bg-amber-500/12 text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-300",
+      "border-amber-500/25 bg-amber-500/12 text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-300",
   },
   telegram: {
     key: "telegram",
@@ -61,6 +63,33 @@ export const CHANNEL_META: Record<ChatChannel, ChannelMeta> = {
   },
 };
 
+export const CHAT_URGENCY_META: Record<
+  ChatUrgency,
+  { label: string; badgeClass: string; dotClass: string; rank: number }
+> = {
+  urgent: {
+    label: "Urgente",
+    badgeClass:
+      "border-red-500/30 bg-red-500/12 text-red-700 dark:border-red-400/30 dark:bg-red-500/14 dark:text-red-300",
+    dotClass: "bg-red-500 dark:bg-red-400",
+    rank: 3,
+  },
+  high: {
+    label: "Alta",
+    badgeClass:
+      "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/14 dark:text-amber-300",
+    dotClass: "bg-amber-500 dark:bg-amber-400",
+    rank: 2,
+  },
+  normal: {
+    label: "Normal",
+    badgeClass:
+      "border-zinc-300/80 bg-zinc-200/60 text-zinc-700 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-zinc-300",
+    dotClass: "bg-zinc-400 dark:bg-zinc-500",
+    rank: 1,
+  },
+};
+
 export const DELIVERY_STATUS_LABELS: Record<ChatDeliveryStatus, string> = {
   queued: "Guardado en CRM (envío Zernio pendiente)",
   sent: "Enviado",
@@ -68,29 +97,6 @@ export const DELIVERY_STATUS_LABELS: Record<ChatDeliveryStatus, string> = {
   read: "Leído",
   failed: "Error de envío",
 };
-
-export const QUICK_REPLIES: readonly { id: string; label: string; text: string }[] = [
-  {
-    id: "availability",
-    label: "Confirmar disponibilidad",
-    text: "¡Hola! La propiedad sigue disponible. ¿Te gustaría coordinar una visita esta semana?",
-  },
-  {
-    id: "requirements",
-    label: "Requisitos alquiler",
-    text: "Para avanzar con el alquiler necesitamos recibos de ingresos o demostración de fondos, DNI y garantía propietaria o seguro de caución.",
-  },
-  {
-    id: "visit_slots",
-    label: "Proponer horarios",
-    text: "Tengo disponibilidad mañana por la mañana (10:30) o por la tarde (17:00). ¿Cuál horario te queda mejor?",
-  },
-  {
-    id: "followup",
-    label: "Seguimiento amable",
-    text: "¿Pudiste revisar la ficha que te compartimos? Quedo a disposición por cualquier consulta adicional.",
-  },
-];
 
 export function normalizeChatChannel(
   value: string | null | undefined
@@ -112,6 +118,15 @@ export function normalizeChatAiMode(
   value: string | null | undefined
 ): ChatAiMode {
   return value === "human_takeover" ? "human_takeover" : "ai_active";
+}
+
+export function normalizeChatUrgency(
+  value: string | null | undefined
+): ChatUrgency {
+  if (value === "urgent" || value === "high" || value === "normal") {
+    return value;
+  }
+  return "normal";
 }
 
 export function normalizeDeliveryStatus(
@@ -151,6 +166,160 @@ export function normalizeChatContentType(
   return "text";
 }
 
+const URGENT_KEYWORDS = [
+  "urgente",
+  "emergencia",
+  "inundacion",
+  "perdida de gas",
+  "olor a gas",
+  "sin agua",
+  "sin luz",
+  "cortocircuito",
+  "rompio",
+  "emergente",
+  "ahora mismo",
+  "hoy mismo",
+  "desalojo",
+  "reclamo grave",
+  "transferi mal",
+];
+
+const HIGH_KEYWORDS = [
+  "reservar",
+  "reserva",
+  "sena",
+  "senar",
+  "quiero visitar",
+  "visita hoy",
+  "visita manana",
+  "oferta",
+  "propuesta",
+  "efectivo",
+  "contado",
+  "comprobante",
+  "transferencia",
+  "garantia",
+  "firmar",
+  "contrato",
+  "cuando podemos ver",
+  "me interesa mucho",
+];
+
+/**
+ * Clasificador determinista de urgencia IA para conversaciones entrantes
+ * (complementa al LLM cuando no hay LLM_API_KEY o como primera señal inmediata en webhook).
+ */
+export function classifyChatUrgencyFromMessage(text: string): {
+  urgency: ChatUrgency;
+  reason: string | null;
+} {
+  const normalized = normalizeSearchText(text);
+  if (!normalized) {
+    return { urgency: "normal", reason: null };
+  }
+
+  for (const kw of URGENT_KEYWORDS) {
+    if (normalized.includes(kw)) {
+      return {
+        urgency: "urgent",
+        reason: `Detectado término urgente ("${kw}")`,
+      };
+    }
+  }
+
+  for (const kw of HIGH_KEYWORDS) {
+    if (normalized.includes(kw)) {
+      return {
+        urgency: "high",
+        reason: `Intención comercial o gestión prioritaria ("${kw}")`,
+      };
+    }
+  }
+
+  return { urgency: "normal", reason: null };
+}
+
+/**
+ * Mantiene el nivel más alto cuando ingresa un nuevo mensaje en un hilo abierto.
+ */
+export function mergeEscalatedUrgency(
+  current: ChatUrgency,
+  incoming: ChatUrgency
+): ChatUrgency {
+  return CHAT_URGENCY_META[incoming].rank >= CHAT_URGENCY_META[current].rank
+    ? incoming
+    : current;
+}
+
+/**
+ * Calcula desde cuándo espera respuesta una conversación:
+ * si el último mensaje es entrante del contacto, devuelve la fecha del primer mensaje
+ * de esa ráfaga entrante sin responder (verdadero orden FIFO).
+ */
+export function computeAwaitingReplySince(params: {
+  status: string;
+  unreadCount: number;
+  lastMessageAt: string | null;
+  messages: ReadonlyArray<{ direction: "inbound" | "outbound"; createdAt: string }>;
+}): string | null {
+  if (params.status !== "open") return null;
+
+  if (params.messages.length > 0) {
+    const last = params.messages[params.messages.length - 1];
+    if (last.direction === "inbound") {
+      let oldestUnanswered = last.createdAt;
+      for (let i = params.messages.length - 2; i >= 0; i -= 1) {
+        if (params.messages[i].direction === "inbound") {
+          oldestUnanswered = params.messages[i].createdAt;
+        } else {
+          break;
+        }
+      }
+      return oldestUnanswered;
+    }
+    return null;
+  }
+
+  if (params.unreadCount > 0 && params.lastMessageAt) {
+    return params.lastMessageAt;
+  }
+
+  return null;
+}
+
+/**
+ * Ordenamiento FIFO estricto para Inbox:
+ * 1. Arriba: hilos abiertos esperando respuesta (el que llegó primero y espera hace más tiempo va #1).
+ * 2. Debajo: hilos ya respondidos, ordenados por última actividad más reciente (DESC).
+ */
+export function sortConversationsFifo<
+  T extends {
+    id: string;
+    awaitingReplySince: string | null;
+    lastMessageAt: string | null;
+  },
+>(conversations: readonly T[]): T[] {
+  return [...conversations].sort((a, b) => {
+    const aWaiting = a.awaitingReplySince !== null;
+    const bWaiting = b.awaitingReplySince !== null;
+
+    if (aWaiting && !bWaiting) return -1;
+    if (!aWaiting && bWaiting) return 1;
+
+    if (aWaiting && bWaiting) {
+      const aMs = Date.parse(a.awaitingReplySince!) || 0;
+      const bMs = Date.parse(b.awaitingReplySince!) || 0;
+      if (aMs !== bMs) return aMs - bMs; // FIFO: más antiguo esperando primero
+      return a.id.localeCompare(b.id);
+    }
+
+    const aLast = a.lastMessageAt ? Date.parse(a.lastMessageAt) || 0 : 0;
+    const bLast = b.lastMessageAt ? Date.parse(b.lastMessageAt) || 0 : 0;
+    if (aLast !== bLast) return bLast - aLast; // Ya respondidos: más reciente primero
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export interface ChatMessageItem {
   id: string;
   conversationId: string;
@@ -171,6 +340,9 @@ export interface ChatConversationItem {
   provider: "zernio" | "generic";
   externalThreadId: string;
   aiMode: ChatAiMode;
+  aiUrgency: ChatUrgency;
+  aiUrgencyReason: string | null;
+  awaitingReplySince: string | null;
   status: string;
   unreadCount: number;
   lastMessagePreview: string | null;

@@ -308,6 +308,10 @@ export function ContactFormModal({
 
   function handleFormSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!isEditing && step < 3) {
+      goToStep((step + 1) as WizardStep);
+      return;
+    }
     submitContact();
   }
 
@@ -885,6 +889,7 @@ export function ContactFormModal({
           <div className="flex flex-wrap items-center gap-2">
             {isEditing ? (
               <Button
+                key="contact-edit-submit"
                 type="submit"
                 variant="primary"
                 isPending={isPending}
@@ -896,20 +901,26 @@ export function ContactFormModal({
             ) : step < 3 ? (
               <>
                 <Button
+                  key={`contact-step-${step}-next`}
                   type="button"
                   variant="secondary"
                   disabled={isPending}
-                  onClick={() => goToStep((step + 1) as WizardStep)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    goToStep((step + 1) as WizardStep);
+                  }}
                 >
                   Siguiente (opcional)
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
                 <Button
-                  type="submit"
+                  key={`contact-step-${step}-quick-create`}
+                  type="button"
                   variant="primary"
                   disabled={!canQuickCreateFromStep1}
                   isPending={isPending}
                   pendingLabel="Creando..."
+                  onClick={() => submitContact()}
                 >
                   <Check className="h-3.5 w-3.5" />
                   Crear ahora
@@ -917,10 +928,12 @@ export function ContactFormModal({
               </>
             ) : (
               <Button
-                type="submit"
+                key="contact-step3-submit"
+                type="button"
                 variant="primary"
                 isPending={isPending}
                 pendingLabel="Creando..."
+                onClick={() => submitContact()}
               >
                 <Check className="h-3.5 w-3.5" />
                 Crear contacto

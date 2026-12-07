@@ -11,6 +11,7 @@ import type {
   ChatAiMode,
   ChatConversationItem,
   ChatMessageItem,
+  ChatUrgency,
 } from "./domain";
 import {
   assignConversationAgentRecord,
@@ -23,6 +24,7 @@ import {
   sendConversationMessageRecord,
   toggleConversationAiModeRecord,
   updateChannelConnectionStatusRecord,
+  updateConversationUrgencyRecord,
 } from "./repository";
 import {
   assignConversationSchema,
@@ -32,6 +34,7 @@ import {
   sendChatMessageSchema,
   toggleAiModeSchema,
   updateChannelConnectionStatusSchema,
+  updateConversationUrgencySchema,
   type CreateChannelConnectionInput,
   type CreateConversationInput,
   type ScheduleVisitFromChatInput,
@@ -153,6 +156,38 @@ export async function toggleConversationAiModeAction(input: {
       ok: false,
       error:
         error instanceof Error ? error.message : "No se pudo actualizar modo IA.",
+    };
+  }
+}
+
+export async function updateConversationUrgencyAction(input: {
+  conversationId: string;
+  urgency: ChatUrgency;
+}): Promise<ChatActionResult> {
+  const ctx = await getAuthContext();
+  assertPermission(ctx, PERMISSIONS.CHAT_WRITE);
+
+  const parsed = updateConversationUrgencySchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: "Nivel de urgencia inválido." };
+  }
+
+  try {
+    await updateConversationUrgencyRecord({
+      organizationId: ctx.organization.id,
+      actorUserId: ctx.user.id,
+      conversationId: parsed.data.conversationId,
+      urgency: parsed.data.urgency,
+    });
+    revalidatePath("/chat");
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar la urgencia.",
     };
   }
 }

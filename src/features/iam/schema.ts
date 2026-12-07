@@ -42,6 +42,7 @@ export const registerBrokerSchema = z.object({
 
 export const changePasswordSchema = z
   .object({
+    currentPassword: z.string().optional(),
     newPassword: z
       .string()
       .min(8, "La nueva contraseña debe tener al menos 8 caracteres.")
@@ -90,9 +91,21 @@ export const updateRoleSchema = z.object({
     .min(1, "Selecciona al menos un permiso para el rol."),
 });
 
-export const deleteRoleSchema = z.object({
-  roleId: z.string().uuid("Identificador de rol inválido."),
-});
+export const deleteRoleSchema = z
+  .object({
+    roleId: z.string().uuid("Identificador de rol inválido."),
+    reassignToRoleId: z
+      .string()
+      .uuid("Selecciona un rol destino válido.")
+      .optional(),
+  })
+  .refine(
+    (data) => !data.reassignToRoleId || data.reassignToRoleId !== data.roleId,
+    {
+      message: "El rol destino debe ser distinto al rol que deseas eliminar.",
+      path: ["reassignToRoleId"],
+    }
+  );
 
 export const createTeamMemberSchema = z.object({
   fullName: z
@@ -194,5 +207,6 @@ export type SendTeamMessageInput = z.infer<typeof sendTeamMessageSchema>;
 
 export interface AuthFormState {
   error?: string;
+  success?: string;
   fieldErrors?: Record<string, string[] | undefined>;
 }

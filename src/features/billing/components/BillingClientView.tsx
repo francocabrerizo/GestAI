@@ -11,14 +11,22 @@ import {
   Plus,
   Receipt,
   Search,
+  Sparkles,
   Upload,
   XCircle,
 } from "lucide-react";
 import type { Currency } from "@/shared/db/types";
 import { cn } from "@/shared/lib/cn";
+import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
-import { ConfirmDialog, EmptyState, InlineAlert, Modal } from "@/shared/ui";
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  InlineAlert,
+  Modal,
+} from "@/shared/ui";
 import {
   createFinancialEntryAction,
   getFinancialEntryDocumentUrlAction,
@@ -38,9 +46,10 @@ import {
 
 interface BillingClientViewProps {
   data: BillingWorkspaceData;
+  canUseAi: boolean;
 }
 
-export function BillingClientView({ data }: BillingClientViewProps) {
+export function BillingClientView({ data, canUseAi }: BillingClientViewProps) {
   const router = useRouter();
   const [currencyFilter, setCurrencyFilter] = useState<Currency | "all">("all");
   const [statusFilter, setStatusFilter] = useState<FinancialStatus | "all">(
@@ -235,19 +244,35 @@ export function BillingClientView({ data }: BillingClientViewProps) {
           </p>
         </div>
 
-        {data.canWrite ? (
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setModalOpen(true);
-            }}
-            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-          >
-            <Plus className="h-4 w-4" />
-            Nuevo movimiento
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {canUseAi ? (
+            <Button
+              variant="ai"
+              onClick={() =>
+                openGestAiCopilot(
+                  "Analiza el estado actual de facturación, ingresos/egresos por moneda y cobros pendientes."
+                )
+              }
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Gestionar facturación con Gest AI
+            </Button>
+          ) : null}
+
+          {data.canWrite ? (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setModalOpen(true);
+              }}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+            >
+              <Plus className="h-4 w-4" />
+              Nuevo movimiento
+            </button>
+          ) : null}
+        </div>
       </header>
 
       {/* Currency-separated KPIs (never mixing USD & ARS) */}

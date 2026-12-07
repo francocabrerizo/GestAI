@@ -1,12 +1,17 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertPermission, PERMISSIONS } from "@/shared/auth/permissions";
+import {
+  assertPermission,
+  hasAnyPermission,
+  PERMISSIONS,
+} from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
 import {
   applyManualContractAdjustmentRecord,
   createContractRecord,
   generateOwnerSettlementRecord,
+  getSettlementPdfSignedUrl,
   recordRentPaymentRecord,
   recordTenantSurveyResponseRecord,
 } from "./repository";
@@ -258,6 +263,45 @@ export async function recordTenantSurveyAction(input: {
         error instanceof Error
           ? error.message
           : "No se pudo registrar la encuesta.",
+    };
+  }
+}
+
+export async function getSettlementPdfUrlAction(
+  entryId: string
+): Promise<LeaseActionResult<{ url: string }>> {
+  const ctx = await getAuthContext();
+  if (
+    !hasAnyPermission(ctx, [
+      PERMISSIONS.LEASES_READ,
+      PERMISSIONS.LEASES_WRITE,
+      PERMISSIONS.BILLING_READ,
+      PERMISSIONS.BILLING_WRITE,
+    ])
+  ) {
+    return {
+      ok: false,
+      error: "No tienes permiso para descargar comprobantes de liquidación.",
+    };
+  }
+
+  if (!entryId || entryId.trim().length < 8) {
+    return { ok: false, error: "Identificador de liquidación inválido." };
+  }
+
+  try {
+    const url = await getSettlementPdfSignedUrl({
+      organizationId: ctx.organization.id,
+      entryId,
+    });
+    return { ok: true, data: { url } };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo generar el enlace seguro del PDF.",
     };
   }
 }

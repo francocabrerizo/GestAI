@@ -11,11 +11,13 @@ import { ChatClientView } from "./ChatClientView";
 interface ChatWorkspaceProps {
   initialConversationId?: string;
   initialContactId?: string;
+  startNewChat?: boolean;
 }
 
 export async function ChatWorkspace({
   initialConversationId,
   initialContactId,
+  startNewChat = false,
 }: ChatWorkspaceProps) {
   const auth = await getAuthContext();
 
@@ -51,6 +53,7 @@ export async function ChatWorkspace({
       canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
       initialConversationId={initialConversationId}
       initialContactId={initialContactId}
+      startNewChat={startNewChat}
     />
   );
 }

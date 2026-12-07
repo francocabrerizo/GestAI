@@ -417,8 +417,10 @@ export async function updateCustomOrganizationRole(params: {
 export async function deleteCustomOrganizationRole(params: {
   organizationId: string;
   actorUserId: string;
+  actorIsOwner: boolean;
   roleId: string;
-}): Promise<void> {
+  reassignToRoleId?: string;
+}): Promise<{ reassignedCount: number }> {
   const supabase = await createServerSupabaseClient();
 
   const { data: existing, error: lookupError } = await supabase
@@ -442,9 +444,69 @@ export async function deleteCustomOrganizationRole(params: {
     .eq("organization_id", params.organizationId)
     .eq("role_id", params.roleId);
 
-  if ((count ?? 0) > 0) {
-    throw new Error(
-      "Reasigna los miembros que usan este rol antes de eliminarlo."
+  const assignedCount = count ?? 0;
+  let reassignedCount = 0;
+
+  if (assignedCount > 0) {
+    if (!params.reassignToRoleId) {
+      throw new Error(
+        `Este rol tiene ${assignedCount} miembro(s) asignado(s). Selecciona un rol destino para reasignarlos antes de eliminarlo.`
+      );
+    }
+    if (params.reassignToRoleId === params.roleId) {
+      throw new Error(
+        "El rol destino para reasignación debe ser distinto al rol que deseas eliminar."
+      );
+    }
+
+    const { data: targetRole, error: targetErr } = await supabase
+      .from("roles")
+      .select("id, name, is_system_owner")
+      .eq("id", params.reassignToRoleId)
+      .eq("organization_id", params.organizationId)
+      .maybeSingle();
+
+    if (targetErr || !targetRole) {
+      throw new Error("El rol destino seleccionado no pertenece a tu organización.");
+    }
+
+    if (targetRole.is_system_owner && !params.actorIsOwner) {
+      throw new Error(
+        "Solo el propietario de la organización puede reasignar miembros al rol Propietario."
+      );
+    }
+
+    const { error: reassignError } = await supabase
+      .from("organization_members")
+      .update({ role_id: targetRole.id })
+      .eq("organization_id", params.organizationId)
+      .eq("role_id", params.roleId);
+
+    if (reassignError) {
+      throw new Error(
+        `No se pudieron reasignar los miembros del rol: ${reassignError.message}`
+      );
+    }
+
+    reassignedCount = assignedCount;
+
+    await recordAuditLog(
+      {
+        organizationId: params.organizationId,
+        actorType: "user",
+        actorId: params.actorUserId,
+        action: "role.members_reassigned",
+        entityType: "role",
+        entityId: existing.id,
+        metadata: {
+          from_role_id: existing.id,
+          from_role_name: existing.name,
+          to_role_id: targetRole.id,
+          to_role_name: targetRole.name,
+          reassigned_count: reassignedCount,
+        },
+      },
+      supabase
     );
   }
 
@@ -469,10 +531,13 @@ export async function deleteCustomOrganizationRole(params: {
       entityId: existing.id,
       metadata: {
         name: existing.name,
+        reassigned_count: reassignedCount,
       },
     },
     supabase
   );
+
+  return { reassignedCount };
 }
 
 export async function listOrganizationMembersDetailed(
@@ -929,7 +994,7 @@ export async function listActiveTeammatesDirectory(
   const { data: members, error } = await supabase
     .from("organization_members")
     .select(
-      "id, organization_id, user_id, role_id, member_type, specialty, is_active, created_at, users(full_name), roles(name, is_system_owner)"
+      "id, organization_id, user_id, role_id, member_type, specialty, is_active, created_at, users!organization_members_user_id_fkey(full_name), roles(name, is_system_owner)"
     )
     .eq("organization_id", organizationId)
     .eq("is_active", true)

@@ -13,15 +13,19 @@ import {
 } from "@/shared/messaging/zernio";
 import { getSignedAssetUrl } from "@/shared/storage";
 import {
+  computeAwaitingReplySince,
   normalizeChatAiMode,
   normalizeChatChannel,
   normalizeChatContentType,
+  normalizeChatUrgency,
   normalizeDeliveryStatus,
+  sortConversationsFifo,
   type ChannelConnectionView,
   type ChatAiMode,
   type ChatChannel,
   type ChatConversationItem,
   type ChatMessageItem,
+  type ChatUrgency,
   type ChatWorkspaceData,
 } from "./domain";
 
@@ -118,7 +122,9 @@ export async function getChatWorkspaceData(params: {
       .order("created_at", { ascending: false }),
     supabase
       .from("organization_members")
-      .select("user_id, is_active, users(id, full_name, email)")
+      .select(
+        "user_id, is_active, users!organization_members_user_id_fkey(id, full_name, email)"
+      )
       .eq("organization_id", params.organizationId)
       .eq("is_active", true),
     supabase
@@ -167,12 +173,21 @@ export async function getChatWorkspaceData(params: {
       : undefined;
     const agent = row.assigned_to ? agentMap.get(row.assigned_to) : undefined;
 
+    const threadMessages = messagesByConversation.get(row.id) ?? [];
     conversations.push({
       id: row.id,
       channel: normalizeChatChannel(row.channel),
       provider: row.provider === "generic" ? "generic" : "zernio",
       externalThreadId: row.external_thread_id,
       aiMode: normalizeChatAiMode(row.ai_mode),
+      aiUrgency: normalizeChatUrgency(row.ai_urgency),
+      aiUrgencyReason: row.ai_urgency_reason ?? null,
+      awaitingReplySince: computeAwaitingReplySince({
+        status: row.status,
+        unreadCount: row.unread_count,
+        lastMessageAt: row.last_message_at,
+        messages: threadMessages,
+      }),
       status: row.status,
       unreadCount: row.unread_count,
       lastMessagePreview: row.last_message_preview,
@@ -199,9 +214,11 @@ export async function getChatWorkspaceData(params: {
         roles: contact.contact_roles ?? ["lead"],
         notes: contact.notes,
       },
-      messages: messagesByConversation.get(row.id) ?? [],
+      messages: threadMessages,
     });
   }
+
+  const orderedConversations = sortConversationsFifo(conversations);
 
   const channelConnections: ChannelConnectionView[] = (
     connectionsRes.data ?? []
@@ -219,7 +236,7 @@ export async function getChatWorkspaceData(params: {
   }));
 
   return {
-    conversations,
+    conversations: orderedConversations,
     channelConnections,
     contacts: (contactsRes.data ?? []).map((c) => ({
       id: c.id,
@@ -605,7 +622,9 @@ export async function getChatLiveInboxSnapshot(params: {
       .is("deleted_at", null),
     supabase
       .from("organization_members")
-      .select("user_id, is_active, users(id, full_name, email)")
+      .select(
+        "user_id, is_active, users!organization_members_user_id_fkey(id, full_name, email)"
+      )
       .eq("organization_id", params.organizationId)
       .eq("is_active", true),
   ]);
@@ -637,12 +656,24 @@ export async function getChatLiveInboxSnapshot(params: {
       : undefined;
     const agent = row.assigned_to ? agentMap.get(row.assigned_to) : undefined;
 
+    const threadMsgs =
+      params.activeConversationId && row.id === params.activeConversationId
+        ? (activeMessages ?? [])
+        : [];
     conversations.push({
       id: row.id,
       channel: normalizeChatChannel(row.channel),
       provider: row.provider === "generic" ? "generic" : "zernio",
       externalThreadId: row.external_thread_id,
       aiMode: normalizeChatAiMode(row.ai_mode),
+      aiUrgency: normalizeChatUrgency(row.ai_urgency),
+      aiUrgencyReason: row.ai_urgency_reason ?? null,
+      awaitingReplySince: computeAwaitingReplySince({
+        status: row.status,
+        unreadCount: row.unread_count,
+        lastMessageAt: row.last_message_at,
+        messages: threadMsgs,
+      }),
       status: row.status,
       unreadCount: row.unread_count,
       lastMessagePreview: row.last_message_preview,
@@ -669,14 +700,45 @@ export async function getChatLiveInboxSnapshot(params: {
         roles: contact.contact_roles ?? ["lead"],
         notes: contact.notes,
       },
-      messages:
-        params.activeConversationId && row.id === params.activeConversationId
-          ? (activeMessages ?? [])
-          : [],
+      messages: threadMsgs,
     });
   }
 
-  return { conversations, activeMessages };
+  return { conversations: sortConversationsFifo(conversations), activeMessages };
+}
+
+export async function updateConversationUrgencyRecord(params: {
+  organizationId: string;
+  actorUserId: string;
+  conversationId: string;
+  urgency: ChatUrgency;
+}): Promise<void> {
+  const supabase = await createServerSupabaseClient();
+  const { error } = await supabase
+    .from("conversations")
+    .update({
+      ai_urgency: params.urgency,
+      ai_urgency_reason: "Ajustado manualmente desde Inbox",
+    })
+    .eq("id", params.conversationId)
+    .eq("organization_id", params.organizationId);
+
+  if (error) {
+    throw new Error(`No se pudo actualizar la urgencia: ${error.message}`);
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: "conversation.urgency_updated",
+      entityType: "conversation",
+      entityId: params.conversationId,
+      metadata: { ai_urgency: params.urgency },
+    },
+    supabase
+  );
 }
 
 export async function markConversationReadRecord(params: {

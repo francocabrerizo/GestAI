@@ -77,8 +77,10 @@ export const createWorkOrderSchema = z.object({
 export const updateWorkOrderStatusSchema = z.object({
   workOrderId: z.string().uuid("Orden inválida."),
   status: z.enum(WORK_ORDER_STATUSES),
+  estimatedCost: optionalMoney,
   actualCost: optionalMoney,
   assignedMemberId: optionalUuid,
+  chargedTo: z.enum(WORK_ORDER_CHARGED_TO).optional(),
 });
 
 export const createServiceReviewSchema = z.object({

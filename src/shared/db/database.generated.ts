@@ -12,6 +12,31 @@ export type Database = {
   __InternalSupabase: {
     PostgrestVersion: "17.1"
   }
+  graphql_public: {
+    Tables: {
+      [_ in never]: never
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      graphql: {
+        Args: {
+          extensions?: Json
+          operationName?: string
+          query?: string
+          variables?: Json
+        }
+        Returns: Json
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
   public: {
     Tables: {
       ai_action_proposals: {
@@ -511,6 +536,8 @@ export type Database = {
         Row: {
           ai_mode: string
           ai_suggested_reply: string | null
+          ai_urgency: string
+          ai_urgency_reason: string | null
           assigned_to: string | null
           channel: string
           channel_connection_id: string | null
@@ -534,6 +561,8 @@ export type Database = {
         Insert: {
           ai_mode?: string
           ai_suggested_reply?: string | null
+          ai_urgency?: string
+          ai_urgency_reason?: string | null
           assigned_to?: string | null
           channel: string
           channel_connection_id?: string | null
@@ -556,6 +585,8 @@ export type Database = {
         Update: {
           ai_mode?: string
           ai_suggested_reply?: string | null
+          ai_urgency?: string
+          ai_urgency_reason?: string | null
           assigned_to?: string | null
           channel?: string
           channel_connection_id?: string | null
@@ -2103,6 +2134,9 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
+  graphql_public: {
+    Enums: {},
+  },
   public: {
     Enums: {},
   },

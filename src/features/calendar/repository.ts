@@ -6,10 +6,12 @@ import type {
   CalendarEventType,
 } from "@/shared/db/types";
 import {
+  formatDateTimeInTimezone,
   getOrgTodayIsoDate,
   localDateTimeToUtcIso,
   shiftIsoDateDays,
 } from "@/shared/lib/dates";
+import { dispatchOutboundWhatsAppReminder } from "@/shared/messaging/reminder-dispatcher";
 import {
   normalizeCalendarEventStatus,
   normalizeCalendarEventType,
@@ -37,18 +39,12 @@ export function buildCalendarMonthWindowUtc(
   };
 }
 
-export async function listCalendarEventsForMonth(params: {
+async function listCalendarEventsInUtcRange(params: {
   organizationId: string;
-  year: number;
-  monthIndex: number;
-  timezone: string;
+  rangeStartIso: string;
+  rangeEndIso: string;
 }): Promise<CalendarEventViewItem[]> {
   const supabase = await createServerSupabaseClient();
-  const { rangeStartIso, rangeEndIso } = buildCalendarMonthWindowUtc(
-    params.year,
-    params.monthIndex,
-    params.timezone
-  );
 
   const [eventsRes, propertiesRes, contactsRes, dealsRes, membersRes] =
     await Promise.all([
@@ -56,8 +52,8 @@ export async function listCalendarEventsForMonth(params: {
         .from("calendar_events")
         .select("*")
         .eq("organization_id", params.organizationId)
-        .gte("start_at", rangeStartIso)
-        .lte("start_at", rangeEndIso)
+        .gte("start_at", params.rangeStartIso)
+        .lte("start_at", params.rangeEndIso)
         .order("start_at", { ascending: true }),
       supabase
         .from("properties")
@@ -76,7 +72,9 @@ export async function listCalendarEventsForMonth(params: {
         .is("deleted_at", null),
       supabase
         .from("organization_members")
-        .select("user_id, is_active, users(id, full_name)")
+        .select(
+          "user_id, is_active, users!organization_members_user_id_fkey(id, full_name)"
+        )
         .eq("organization_id", params.organizationId)
         .eq("is_active", true),
     ]);
@@ -138,7 +136,51 @@ export async function listCalendarEventsForMonth(params: {
       contactPhone: contact?.phone ?? null,
       dealId: row.deal_id,
       dealTitle: deal?.title ?? null,
+      workOrderId: row.work_order_id ?? null,
     };
+  });
+}
+
+export async function listCalendarEventsForMonth(params: {
+  organizationId: string;
+  year: number;
+  monthIndex: number;
+  timezone: string;
+}): Promise<CalendarEventViewItem[]> {
+  const { rangeStartIso, rangeEndIso } = buildCalendarMonthWindowUtc(
+    params.year,
+    params.monthIndex,
+    params.timezone
+  );
+
+  return listCalendarEventsInUtcRange({
+    organizationId: params.organizationId,
+    rangeStartIso,
+    rangeEndIso,
+  });
+}
+
+export async function listCalendarEventsForRange(params: {
+  organizationId: string;
+  startIsoDate: string;
+  endIsoDate: string;
+  timezone: string;
+}): Promise<CalendarEventViewItem[]> {
+  const rangeStartIso = localDateTimeToUtcIso(
+    params.startIsoDate,
+    "00:00",
+    params.timezone
+  );
+  const rangeEndIso = localDateTimeToUtcIso(
+    params.endIsoDate,
+    "23:59",
+    params.timezone
+  );
+
+  return listCalendarEventsInUtcRange({
+    organizationId: params.organizationId,
+    rangeStartIso,
+    rangeEndIso,
   });
 }
 
@@ -155,7 +197,7 @@ export async function getCalendarWorkspaceData(params: {
   const todayIso = getOrgTodayIsoDate(params.timezone);
   const [todayYear, todayMonth] = todayIso.split("-").map(Number);
   const targetYear = params.year ?? (todayYear || 2026);
-  const targetMonthIndex = params.monthIndex ?? ((todayMonth || 1) - 1);
+  const targetMonthIndex = params.monthIndex ?? (todayMonth || 1) - 1;
   const { rangeStartIso, rangeEndIso } = buildCalendarMonthWindowUtc(
     targetYear,
     targetMonthIndex,
@@ -191,7 +233,9 @@ export async function getCalendarWorkspaceData(params: {
         .order("created_at", { ascending: false }),
       supabase
         .from("organization_members")
-        .select("user_id, is_active, users(id, full_name, email)")
+        .select(
+          "user_id, is_active, users!organization_members_user_id_fkey(id, full_name, email)"
+        )
         .eq("organization_id", params.organizationId)
         .eq("is_active", true),
     ]);
@@ -262,6 +306,7 @@ export async function getCalendarWorkspaceData(params: {
       contactPhone: contact?.phone ?? null,
       dealId: row.deal_id,
       dealTitle: deal?.title ?? null,
+      workOrderId: row.work_order_id ?? null,
     };
   });
 
@@ -605,4 +650,161 @@ export async function updateCalendarEventStatusRecord(params: {
   );
 
   return data;
+}
+
+export interface SendCalendarReminderResult {
+  sent: boolean;
+  configured: boolean;
+  reminderSentAt?: string;
+  notice: string;
+}
+
+export async function sendCalendarEventReminderRecord(params: {
+  organizationId: string;
+  organizationName: string;
+  actorUserId: string;
+  eventId: string;
+  timezone: string;
+}): Promise<SendCalendarReminderResult> {
+  const supabase = await createServerSupabaseClient();
+
+  const { data: event, error: eventErr } = await supabase
+    .from("calendar_events")
+    .select("*")
+    .eq("id", params.eventId)
+    .eq("organization_id", params.organizationId)
+    .maybeSingle();
+
+  if (eventErr || !event) {
+    throw new Error("No se encontró el evento seleccionado.");
+  }
+
+  if (event.status === "canceled" || event.status === "completed") {
+    throw new Error(
+      "Solo se pueden enviar recordatorios para eventos agendados o confirmados."
+    );
+  }
+
+  if (!event.contact_id) {
+    throw new Error(
+      "Este evento no tiene un contacto vinculado para enviar el recordatorio."
+    );
+  }
+
+  const [contactRes, propertyRes, connectionRes] = await Promise.all([
+    supabase
+      .from("contacts")
+      .select("id, full_name, phone, whatsapp_id")
+      .eq("id", event.contact_id)
+      .eq("organization_id", params.organizationId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+    event.property_id
+      ? supabase
+          .from("properties")
+          .select("id, title, address_line")
+          .eq("id", event.property_id)
+          .eq("organization_id", params.organizationId)
+          .is("deleted_at", null)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    supabase
+      .from("channel_connections")
+      .select("external_account_id")
+      .eq("organization_id", params.organizationId)
+      .eq("channel", "whatsapp")
+      .eq("status", "connected")
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  const contact = contactRes.data;
+  const recipientPhone = contact?.whatsapp_id?.trim() || contact?.phone?.trim();
+  if (!contact || !recipientPhone) {
+    throw new Error(
+      "El contacto vinculado no tiene un número de teléfono o WhatsApp cargado."
+    );
+  }
+
+  const whenLabel = formatDateTimeInTimezone(event.start_at, params.timezone);
+  const propertyLabel = propertyRes.data
+    ? propertyRes.data.address_line
+      ? `${propertyRes.data.title} (${propertyRes.data.address_line})`
+      : propertyRes.data.title
+    : null;
+
+  const messageBody = [
+    `Hola ${contact.full_name}, te recordamos tu cita con ${params.organizationName}:`,
+    `• ${event.title}`,
+    `• Fecha y hora: ${whenLabel}`,
+    propertyLabel ? `• Propiedad: ${propertyLabel}` : null,
+    "¿Confirmás tu asistencia? Respondenos por este medio si necesitás reprogramar.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const dispatch = await dispatchOutboundWhatsAppReminder({
+    organizationId: params.organizationId,
+    externalAccountId: connectionRes.data?.external_account_id ?? null,
+    recipientPhone,
+    recipientName: contact.full_name,
+    messageBody,
+  });
+
+  // Regla estricta: JAMÁS escribir `reminder_24h_sent_at` si el envío real no tuvo éxito.
+  if (!dispatch.configured) {
+    return {
+      sent: false,
+      configured: false,
+      notice:
+        "No se envió el recordatorio porque el canal de WhatsApp todavía no está conectado en este entorno. El evento no se marcó como avisado.",
+    };
+  }
+
+  if (!dispatch.sent) {
+    return {
+      sent: false,
+      configured: true,
+      notice: dispatch.reason
+        ? `No se pudo enviar el recordatorio por WhatsApp (${dispatch.reason}). El evento no se marcó como avisado.`
+        : "No se pudo entregar el recordatorio por WhatsApp. El evento no se marcó como avisado.",
+    };
+  }
+
+  const sentAt = new Date().toISOString();
+  const { error: updateErr } = await supabase
+    .from("calendar_events")
+    .update({ reminder_24h_sent_at: sentAt })
+    .eq("id", event.id)
+    .eq("organization_id", params.organizationId);
+
+  if (updateErr) {
+    throw new Error(
+      `El mensaje salió pero no se pudo registrar la confirmación de envío: ${updateErr.message}`
+    );
+  }
+
+  await recordAuditLog(
+    {
+      organizationId: params.organizationId,
+      actorType: "user",
+      actorId: params.actorUserId,
+      action: "calendar_event.reminder_sent",
+      entityType: "calendar_event",
+      entityId: event.id,
+      metadata: {
+        contact_id: contact.id,
+        recipient_phone: recipientPhone,
+        external_message_id: dispatch.externalMessageId ?? null,
+      },
+    },
+    supabase
+  );
+
+  return {
+    sent: true,
+    configured: true,
+    reminderSentAt: sentAt,
+    notice: `Recordatorio enviado por WhatsApp a ${contact.full_name}.`,
+  };
 }

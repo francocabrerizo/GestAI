@@ -318,7 +318,7 @@ export function buildGestAiTools(params: {
         const { data } = await supabase
           .from("organization_members")
           .select(
-            "id, user_id, member_type, is_active, rating_avg, rating_count, users(full_name, email), roles(name)"
+            "id, user_id, member_type, is_active, rating_avg, rating_count, users!organization_members_user_id_fkey(full_name, email), roles(name)"
           )
           .eq("organization_id", params.organizationId)
           .eq("is_active", true)
@@ -749,7 +749,9 @@ async function runDeterministicRlsFallback(
         allowTeam
           ? supabase
               .from("organization_members")
-              .select("id, rating_avg, users(full_name)")
+              .select(
+                "id, rating_avg, users!organization_members_user_id_fkey(full_name)"
+              )
               .eq("organization_id", input.organizationId)
               .eq("is_active", true)
           : Promise.resolve(null),

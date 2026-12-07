@@ -8,7 +8,11 @@ import {
 } from "../repository";
 import { TeamClientView } from "./TeamClientView";
 
-export async function TeamWorkspace() {
+export async function TeamWorkspace({
+  initialDirectUserId,
+}: {
+  initialDirectUserId?: string;
+} = {}) {
   const auth = await getAuthContext();
   const canManageTeam = hasPermission(auth, PERMISSIONS.TEAM_MANAGE);
 
@@ -35,6 +39,7 @@ export async function TeamWorkspace() {
       roles={roles}
       members={members}
       messages={messages}
+      initialDirectUserId={initialDirectUserId}
     />
   );
 }

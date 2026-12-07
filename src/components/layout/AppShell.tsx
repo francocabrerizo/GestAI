@@ -16,6 +16,7 @@ import {
   ChevronsUpDown,
   FileKey2,
   Kanban,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -603,6 +604,18 @@ function AppShellInner({ auth, initialProposals, children }: AppShellProps) {
                       <span>Mi equipo y permisos</span>
                     </Link>
                   ) : null}
+
+                  <Link
+                    href="/change-password"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setMobileNavOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Cambiar contraseña</span>
+                  </Link>
 
                   <form action={logoutAction}>
                     <FormSubmitButton

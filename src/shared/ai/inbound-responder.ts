@@ -1,4 +1,9 @@
 import { generateText } from "ai";
+import {
+  classifyChatUrgencyFromMessage,
+  mergeEscalatedUrgency,
+  normalizeChatUrgency,
+} from "@/features/chat/domain";
 import { recordAuditLog } from "@/shared/audit";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import {
@@ -50,12 +55,35 @@ export async function maybeAutoReplyInboundConversation(params: {
 
   const { data: conv } = await admin
     .from("conversations")
-    .select("id, ai_mode, property_id, contact_id")
+    .select("id, ai_mode, ai_urgency, property_id, contact_id")
     .eq("id", params.conversationId)
     .eq("organization_id", params.organizationId)
     .maybeSingle();
 
-  if (!conv || conv.ai_mode !== "ai_active") {
+  if (!conv) {
+    return { replied: false, reason: "Conversación no encontrada" };
+  }
+
+  // Categorizar urgencia IA sobre el mensaje entrante incluso si está en Human Takeover
+  const inferred = classifyChatUrgencyFromMessage(params.inboundBody);
+  const nextUrgency = mergeEscalatedUrgency(
+    normalizeChatUrgency(conv.ai_urgency),
+    inferred.urgency
+  );
+  if (nextUrgency !== conv.ai_urgency || inferred.reason) {
+    await admin
+      .from("conversations")
+      .update({
+        ai_urgency: nextUrgency,
+        ...(inferred.reason && nextUrgency === inferred.urgency
+          ? { ai_urgency_reason: inferred.reason }
+          : {}),
+      })
+      .eq("id", conv.id)
+      .eq("organization_id", params.organizationId);
+  }
+
+  if (conv.ai_mode !== "ai_active") {
     return { replied: false, reason: "Conversación en modo Human Takeover" };
   }
 

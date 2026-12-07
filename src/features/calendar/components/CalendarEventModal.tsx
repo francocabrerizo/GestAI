@@ -28,6 +28,8 @@ import type { CalendarConflictSummary } from "../repository";
 interface CalendarEventModalProps {
   event: CalendarEventViewItem | null;
   defaultDateIso: string;
+  defaultStartTime?: string;
+  defaultEndTime?: string;
   organizationTimezone: string;
   initialDealId?: string;
   initialContactId?: string;
@@ -43,6 +45,8 @@ interface CalendarEventModalProps {
 export function CalendarEventModal({
   event,
   defaultDateIso,
+  defaultStartTime,
+  defaultEndTime,
   organizationTimezone,
   initialDealId,
   initialContactId,
@@ -80,10 +84,12 @@ export function CalendarEventModal({
   const [startTime, setStartTime] = useState(
     event
       ? extractTimeInTimezone(event.startAt, organizationTimezone)
-      : "10:00"
+      : defaultStartTime ?? "10:00"
   );
   const [endTime, setEndTime] = useState(
-    event ? extractTimeInTimezone(event.endAt, organizationTimezone) : "11:00"
+    event
+      ? extractTimeInTimezone(event.endAt, organizationTimezone)
+      : defaultEndTime ?? "11:00"
   );
   const [assignedTo, setAssignedTo] = useState(
     event?.assignedTo ?? preselectedDeal?.assignedTo ?? currentUserId

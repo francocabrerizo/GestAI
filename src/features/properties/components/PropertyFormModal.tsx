@@ -622,6 +622,10 @@ export function PropertyFormModal({
       goToStep(2);
       return;
     }
+    if (!isEditing && step === 2) {
+      goToStep(3);
+      return;
+    }
     void submitProperty();
   }
 
@@ -1475,6 +1479,7 @@ export function PropertyFormModal({
           <div className="flex flex-wrap items-center gap-2">
             {isEditing ? (
               <Button
+                key="prop-edit-submit"
                 type="submit"
                 variant="primary"
                 isPending={isSubmitting}
@@ -1485,9 +1490,14 @@ export function PropertyFormModal({
               </Button>
             ) : step === 1 ? (
               <Button
-                type="submit"
+                key="prop-step1-next"
+                type="button"
                 variant="primary"
                 disabled={isSubmitting}
+                onClick={(e) => {
+                  e.preventDefault();
+                  goToStep(2);
+                }}
               >
                 Siguiente
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1495,15 +1505,20 @@ export function PropertyFormModal({
             ) : step === 2 ? (
               <>
                 <Button
+                  key="prop-step2-next"
                   type="button"
                   variant="secondary"
                   disabled={isSubmitting}
-                  onClick={() => goToStep(3)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    goToStep(3);
+                  }}
                 >
                   Siguiente (fotos y detalles)
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
                 <Button
+                  key="prop-step2-quick-create"
                   type="button"
                   variant="primary"
                   isPending={isSubmitting}
@@ -1516,10 +1531,12 @@ export function PropertyFormModal({
               </>
             ) : (
               <Button
-                type="submit"
+                key="prop-step3-submit"
+                type="button"
                 variant="primary"
                 isPending={isSubmitting}
                 pendingLabel={submitStageLabel ?? "Creando..."}
+                onClick={() => void submitProperty()}
               >
                 <Check className="h-3.5 w-3.5" />
                 {queuedPhotos.length > 0

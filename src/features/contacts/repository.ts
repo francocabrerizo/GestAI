@@ -65,7 +65,13 @@ export async function listOrganizationContacts(
 ): Promise<ContactListItem[]> {
   const supabase = await createServerSupabaseClient();
 
-  const [contactsRes, financialRes, conversationsRes] = await Promise.all([
+  const [
+    contactsRes,
+    financialRes,
+    conversationsRes,
+    propertiesRes,
+    activeContractsRes,
+  ] = await Promise.all([
     supabase
       .from("contacts")
       .select("*")
@@ -85,6 +91,17 @@ export async function listOrganizationContacts(
       .select("id, contact_id, last_message_at")
       .eq("organization_id", organizationId)
       .order("last_message_at", { ascending: false, nullsFirst: false }),
+    supabase
+      .from("properties")
+      .select("id, title, address_line, neighborhood, owner_contact_id")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null),
+    supabase
+      .from("contracts")
+      .select("property_id, tenant_contact_id, owner_contact_id, status")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .in("status", ["active", "expiring"]),
   ]);
 
   if (contactsRes.error) {
@@ -147,6 +164,36 @@ export async function listOrganizationContacts(
     }
   }
 
+  // Índice de direcciones vinculadas (propietario + inquilino activo) para búsqueda directa
+  const propLabelById = new Map<string, string>();
+  const linkedAddressesByContact = new Map<string, Set<string>>();
+
+  function addAddressToContact(contactId: string | null, label: string | null) {
+    if (!contactId || !label) return;
+    const trimmed = label.trim();
+    if (!trimmed) return;
+    const set = linkedAddressesByContact.get(contactId) ?? new Set<string>();
+    set.add(trimmed);
+    linkedAddressesByContact.set(contactId, set);
+  }
+
+  for (const prop of propertiesRes.data ?? []) {
+    const label = [prop.address_line, prop.neighborhood, prop.title]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .join(" · ");
+    if (label) {
+      propLabelById.set(prop.id, label);
+      addAddressToContact(prop.owner_contact_id, label);
+    }
+  }
+
+  for (const contract of activeContractsRes.data ?? []) {
+    const label = propLabelById.get(contract.property_id) ?? null;
+    if (!label) continue;
+    addAddressToContact(contract.tenant_contact_id, label);
+    addAddressToContact(contract.owner_contact_id, label);
+  }
+
   const signedAvatars = await Promise.all(
     contacts.map((c) => safeSignAvatar(c.avatar_storage_path))
   );
@@ -185,6 +232,9 @@ export async function listOrganizationContacts(
     lastPaidPayment: lastPaidByContact.get(c.id) ?? null,
     nextDuePayment: nextDueByContact.get(c.id) ?? null,
     conversationId: convByContact.get(c.id) ?? null,
+    linkedPropertyAddresses: Array.from(
+      linkedAddressesByContact.get(c.id) ?? []
+    ),
     createdAt: c.created_at,
   }));
 }

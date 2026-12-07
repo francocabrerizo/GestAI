@@ -1,3 +1,8 @@
+import {
+  classifyChatUrgencyFromMessage,
+  mergeEscalatedUrgency,
+  normalizeChatUrgency,
+} from "@/features/chat/domain";
 import { recordAuditLog } from "@/shared/audit";
 import { maybeAutoReplyInboundConversation } from "@/shared/ai/inbound-responder";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
@@ -791,12 +796,15 @@ export async function ingestInboundWebhookMessage(
     // 6. Buscar o crear conversación (`UNIQUE(organization_id, provider, external_thread_id)`)
     const { data: existingConv } = await admin
       .from("conversations")
-      .select("id, unread_count, assigned_to, property_id, deal_id, ai_mode")
+      .select(
+        "id, unread_count, assigned_to, property_id, deal_id, ai_mode, ai_urgency"
+      )
       .eq("organization_id", organizationId)
       .eq("provider", event.provider)
       .eq("external_thread_id", event.externalThreadId)
       .maybeSingle();
 
+    const inferredUrgency = classifyChatUrgencyFromMessage(persistedBody);
     const nowIso = new Date().toISOString();
     let conversationId = existingConv?.id ?? null;
 
@@ -813,6 +821,8 @@ export async function ingestInboundWebhookMessage(
           provider: event.provider,
           external_thread_id: event.externalThreadId,
           ai_mode: "ai_active",
+          ai_urgency: inferredUrgency.urgency,
+          ai_urgency_reason: inferredUrgency.reason,
           status: "open",
           unread_count: 1,
           last_message_preview: previewText,
@@ -828,6 +838,10 @@ export async function ingestInboundWebhookMessage(
       }
       conversationId = createdConv.id;
     } else {
+      const mergedUrgency = mergeEscalatedUrgency(
+        normalizeChatUrgency(existingConv?.ai_urgency),
+        inferredUrgency.urgency
+      );
       await admin
         .from("conversations")
         .update({
@@ -835,6 +849,11 @@ export async function ingestInboundWebhookMessage(
           unread_count: (existingConv?.unread_count ?? 0) + 1,
           last_message_preview: previewText,
           last_message_at: nowIso,
+          ai_urgency: mergedUrgency,
+          ...(inferredUrgency.reason &&
+          mergedUrgency === inferredUrgency.urgency
+            ? { ai_urgency_reason: inferredUrgency.reason }
+            : {}),
           ...(matchedPropertyId && !existingConv?.property_id
             ? { property_id: matchedPropertyId }
             : {}),

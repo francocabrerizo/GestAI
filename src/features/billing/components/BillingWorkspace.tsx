@@ -39,5 +39,10 @@ export async function BillingWorkspace() {
     timezone: auth.organization.timezone,
   });
 
-  return <BillingClientView data={data} />;
+  return (
+    <BillingClientView
+      data={data}
+      canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
+    />
+  );
 }

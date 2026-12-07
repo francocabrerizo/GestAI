@@ -117,7 +117,7 @@ export interface ContractSettlementSummary {
   deductionsAmount: number;
   netAmount: number;
   currency: Currency;
-  pdfSignedUrl: string | null;
+  hasPdf: boolean;
   sentViaWhatsAppAt: string | null;
   createdAt: string;
 }

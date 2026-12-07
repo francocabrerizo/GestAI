@@ -15,6 +15,7 @@ import {
   deleteBrokerAuthAccount,
   signInWithEmailPassword,
   signOutCurrentUser,
+  verifyCurrentPasswordAndChange,
 } from "@/shared/auth/provider";
 import { getAuthContext } from "@/shared/auth/session";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
@@ -154,8 +155,13 @@ export async function changePasswordAction(
   formData: FormData
 ): Promise<AuthFormState> {
   const ctx = await getAuthContext({ allowPendingPasswordChange: true });
+  const isMandatory = ctx.user.mustChangePassword;
+  const rawCurrentPassword = formData.get("currentPassword");
+  const currentPassword =
+    typeof rawCurrentPassword === "string" ? rawCurrentPassword : "";
 
   const parsed = changePasswordSchema.safeParse({
+    currentPassword: currentPassword || undefined,
     newPassword: formData.get("newPassword"),
     confirmPassword: formData.get("confirmPassword"),
   });
@@ -167,7 +173,32 @@ export async function changePasswordAction(
     };
   }
 
-  const updated = await completeUserPasswordChange(parsed.data.newPassword);
+  if (!isMandatory) {
+    if (currentPassword.trim().length === 0) {
+      return {
+        fieldErrors: {
+          currentPassword: ["Ingresa tu contraseña actual para confirmar el cambio."],
+        },
+        error: "Ingresa tu contraseña actual para continuar.",
+      };
+    }
+    if (currentPassword === parsed.data.newPassword) {
+      return {
+        fieldErrors: {
+          newPassword: ["La nueva contraseña debe ser distinta a la actual."],
+        },
+        error: "Elige una contraseña distinta a la actual.",
+      };
+    }
+  }
+
+  const updated = isMandatory
+    ? await completeUserPasswordChange(parsed.data.newPassword)
+    : await verifyCurrentPasswordAndChange({
+        currentPassword,
+        newPassword: parsed.data.newPassword,
+      });
+
   if (!updated.ok) {
     return {
       error: updated.error ?? "No pudimos actualizar tu contraseña.",
@@ -182,12 +213,19 @@ export async function changePasswordAction(
     entityType: "user",
     entityId: ctx.user.id,
     metadata: {
-      first_login_rotation: ctx.user.mustChangePassword,
+      first_login_rotation: isMandatory,
     },
   });
 
   revalidatePath("/", "layout");
-  redirect("/");
+
+  if (isMandatory) {
+    redirect("/");
+  }
+
+  return {
+    success: "Tu contraseña se actualizó correctamente.",
+  };
 }
 
 export async function logoutAction(): Promise<void> {
@@ -274,25 +312,32 @@ export async function updateRoleAction(input: {
 }
 
 export async function deleteRoleAction(
-  roleId: string
-): Promise<TeamActionResult> {
+  input: string | { roleId: string; reassignToRoleId?: string }
+): Promise<TeamActionResult<{ reassignedCount: number }>> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.TEAM_MANAGE);
 
-  const parsed = deleteRoleSchema.safeParse({ roleId });
+  const normalized = typeof input === "string" ? { roleId: input } : input;
+  const parsed = deleteRoleSchema.safeParse(normalized);
   if (!parsed.success) {
-    return { ok: false, error: "Identificador de rol inválido." };
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message ?? "Identificador de rol inválido.",
+    };
   }
 
   try {
-    await deleteCustomOrganizationRole({
+    const result = await deleteCustomOrganizationRole({
       organizationId: ctx.organization.id,
       actorUserId: ctx.user.id,
+      actorIsOwner: ctx.role.isSystemOwner,
       roleId: parsed.data.roleId,
+      reassignToRoleId: parsed.data.reassignToRoleId,
     });
 
     revalidatePath("/team");
-    return { ok: true };
+    revalidatePath("/", "layout");
+    return { ok: true, data: result };
   } catch (error) {
     return {
       ok: false,

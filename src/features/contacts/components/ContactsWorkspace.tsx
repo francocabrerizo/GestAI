@@ -56,7 +56,10 @@ export async function ContactsWorkspace() {
       contacts={contacts}
       agents={agents}
       canWrite={hasPermission(auth, PERMISSIONS.CONTACTS_WRITE)}
-      canChatWrite={hasPermission(auth, PERMISSIONS.CHAT_WRITE)}
+      canChatWrite={hasAnyPermission(auth, [
+        PERMISSIONS.CHAT_READ,
+        PERMISSIONS.CHAT_WRITE,
+      ])}
       canUseAi={hasPermission(auth, PERMISSIONS.AI_USE)}
       defaultCurrency={auth.organization.defaultCurrency}
       organizationName={auth.organization.name}

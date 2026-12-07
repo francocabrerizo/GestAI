@@ -8,12 +8,14 @@ import {
   useState,
   useTransition,
 } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Bot,
   Building2,
-  Calendar,
+  Clock,
   FileText,
   Hand,
   Image as ImageIcon,
@@ -23,44 +25,56 @@ import {
   Mic,
   Plug,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Sparkles,
-  Tag,
   User,
+  X,
 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
-import { formatMoney } from "@/shared/lib/format";
-import { InlineAlert, Modal } from "@/shared/ui";
+import { normalizeSearchText } from "@/shared/lib/search";
+import {
+  Button,
+  EmptyState,
+  InlineAlert,
+  Modal,
+  PageHeader,
+  SurfaceCard,
+  useToast,
+} from "@/shared/ui";
 import {
   assignConversationAgentAction,
   createConversationAction,
   getChatMessageMediaUrlAction,
   markConversationReadAction,
   refreshChatInboxAction,
-  scheduleVisitFromChatAction,
   sendChatMessageAction,
   toggleConversationAiModeAction,
+  updateConversationUrgencyAction,
 } from "../actions";
-
-const CHAT_LIVE_POLL_MS = 10_000;
 import {
   CHANNEL_META,
+  CHAT_URGENCY_META,
   DELIVERY_STATUS_LABELS,
-  QUICK_REPLIES,
+  sortConversationsFifo,
   type ChatChannel,
   type ChatConversationItem,
+  type ChatUrgency,
   type ChatWorkspaceData,
 } from "../domain";
 import { ChannelConnectionsModal } from "./ChannelConnectionsModal";
+
+const CHAT_LIVE_POLL_MS = 10_000;
 
 interface ChatClientViewProps {
   data: ChatWorkspaceData;
   canUseAi: boolean;
   initialConversationId?: string;
   initialContactId?: string;
+  startNewChat?: boolean;
 }
 
 export function ChatClientView({
@@ -68,8 +82,10 @@ export function ChatClientView({
   canUseAi,
   initialConversationId,
   initialContactId,
+  startNewChat = false,
 }: ChatClientViewProps) {
   const router = useRouter();
+  const toast = useToast();
 
   const [liveSnapshot, setLiveSnapshot] = useState<{
     baseRef: ChatConversationItem[];
@@ -78,9 +94,11 @@ export function ChatClientView({
 
   const conversations = useMemo(
     () =>
-      liveSnapshot && liveSnapshot.baseRef === data.conversations
-        ? liveSnapshot.conversations
-        : data.conversations,
+      sortConversationsFifo(
+        liveSnapshot && liveSnapshot.baseRef === data.conversations
+          ? liveSnapshot.conversations
+          : data.conversations
+      ),
     [liveSnapshot, data.conversations]
   );
 
@@ -95,12 +113,19 @@ export function ChatClientView({
             : data.conversations;
         return {
           baseRef: data.conversations,
-          conversations: updater(current),
+          conversations: sortConversationsFifo(updater(current)),
         };
       });
     },
     [data.conversations]
   );
+
+  const matchedContactConversation = useMemo(() => {
+    if (!initialContactId) return null;
+    return (
+      conversations.find((c) => c.contact.id === initialContactId) ?? null
+    );
+  }, [conversations, initialContactId]);
 
   const initialSelection = useMemo(() => {
     if (
@@ -109,80 +134,91 @@ export function ChatClientView({
     ) {
       return initialConversationId;
     }
-    if (initialContactId) {
-      const byContact = conversations.find(
-        (c) => c.contact.id === initialContactId
-      );
-      if (byContact) return byContact.id;
+    if (matchedContactConversation) {
+      return matchedContactConversation.id;
     }
     return conversations[0]?.id ?? null;
-  }, [conversations, initialConversationId, initialContactId]);
+  }, [conversations, initialConversationId, matchedContactConversation]);
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelection);
+  const [mobilePane, setMobilePane] = useState<"list" | "thread">(
+    initialConversationId || matchedContactConversation ? "thread" : "list"
+  );
   const [openingMediaId, setOpeningMediaId] = useState<string | null>(null);
   const pollingRef = useRef(false);
   const selectedIdRef = useRef<string | null>(selectedId);
+  const feedEndRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
+
+  // Filtros limpios: Canal/Portal + Urgencia IA + Sin asignar + Buscador
   const [channelFilter, setChannelFilter] = useState<string>("all");
+  const [urgencyFilter, setUrgencyFilter] = useState<ChatUrgency | "all">("all");
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
   const [search, setSearch] = useState("");
   const [draftBody, setDraftBody] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Modals
+  // Modales
   const [channelsModalOpen, setChannelsModalOpen] = useState(false);
-  const [newChatModalOpen, setNewChatModalOpen] = useState(false);
-  const [visitModalOpen, setVisitModalOpen] = useState(false);
+  const [newChatModalOpen, setNewChatModalOpen] = useState(
+    Boolean(
+      data.canWrite &&
+        startNewChat &&
+        initialContactId &&
+        !matchedContactConversation
+    )
+  );
 
-  // New conversation form state
+  // Estado formulario nueva conversación
   const [newContactId, setNewContactId] = useState(initialContactId ?? "");
   const [newChannel, setNewChannel] = useState<ChatChannel>("whatsapp");
   const [newPropertyId, setNewPropertyId] = useState("");
   const [newInitialMsg, setNewInitialMsg] = useState("");
 
-  // Schedule visit form state
-  const [visitTitle, setVisitTitle] = useState("");
-  const [visitDate, setVisitDate] = useState(() => data.todayIso);
-  const [visitStart, setVisitStart] = useState("11:00");
-  const [visitEnd, setVisitEnd] = useState("12:00");
-  const [visitReminder24h, setVisitReminder24h] = useState(true);
-
   const [isSending, startSendTransition] = useTransition();
   const [isMutating, startMutateTransition] = useTransition();
 
-  const syncInboxSnapshot = useCallback(async (targetConvId?: string | null) => {
-    if (pollingRef.current) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-      return;
-    }
-    pollingRef.current = true;
-    try {
-      const activeId = targetConvId ?? selectedIdRef.current;
-      const res = await refreshChatInboxAction({
-        activeConversationId: activeId,
-      });
-      if (res.ok && res.data) {
-        const { conversations: freshList, activeMessages } = res.data;
-        updateConversations((prev) => {
-          const prevMessagesById = new Map(prev.map((c) => [c.id, c.messages]));
-          return freshList.map((conv) => ({
-            ...conv,
-            messages:
-              activeId && conv.id === activeId && activeMessages
-                ? activeMessages
-                : prevMessagesById.get(conv.id) ?? conv.messages,
-          }));
-        });
+  const syncInboxSnapshot = useCallback(
+    async (targetConvId?: string | null) => {
+      if (pollingRef.current) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        return;
       }
-    } catch {
-      // Polling de fondo silencioso
-    } finally {
-      pollingRef.current = false;
-    }
-  }, [updateConversations]);
+      pollingRef.current = true;
+      try {
+        const activeId = targetConvId ?? selectedIdRef.current;
+        const res = await refreshChatInboxAction({
+          activeConversationId: activeId,
+        });
+        if (res.ok && res.data) {
+          const { conversations: freshList, activeMessages } = res.data;
+          updateConversations((prev) => {
+            const prevMessagesById = new Map(
+              prev.map((c) => [c.id, c.messages])
+            );
+            return freshList.map((conv) => ({
+              ...conv,
+              messages:
+                activeId && conv.id === activeId && activeMessages
+                  ? activeMessages
+                  : prevMessagesById.get(conv.id) ?? conv.messages,
+            }));
+          });
+        }
+      } catch {
+        // Polling de fondo silencioso
+      } finally {
+        pollingRef.current = false;
+      }
+    },
+    [updateConversations]
+  );
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -202,30 +238,58 @@ export function ChatClientView({
     };
   }, [syncInboxSnapshot]);
 
+  const urgencyCounts = useMemo(() => {
+    const counts: Record<ChatUrgency, number> = {
+      urgent: 0,
+      high: 0,
+      normal: 0,
+    };
+    for (const c of conversations) {
+      counts[c.aiUrgency] += 1;
+    }
+    return counts;
+  }, [conversations]);
+
+  const awaitingCount = useMemo(
+    () => conversations.filter((c) => c.awaitingReplySince !== null).length,
+    [conversations]
+  );
+
+  const unassignedCount = useMemo(
+    () => conversations.filter((c) => !c.assignedTo).length,
+    [conversations]
+  );
+
   const filteredConversations = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = normalizeSearchText(search);
     return conversations.filter((conv) => {
       if (channelFilter !== "all" && conv.channel !== channelFilter) {
+        return false;
+      }
+      if (urgencyFilter !== "all" && conv.aiUrgency !== urgencyFilter) {
         return false;
       }
       if (onlyUnassigned && conv.assignedTo !== null) {
         return false;
       }
       if (q) {
-        const hay = [
-          conv.contact.fullName,
-          conv.contact.phone,
-          conv.propertyTitle,
-          conv.lastMessagePreview,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
+        const hay = normalizeSearchText(
+          [
+            conv.contact.fullName,
+            conv.contact.phone,
+            conv.propertyTitle,
+            conv.lastMessagePreview,
+            CHAT_URGENCY_META[conv.aiUrgency].label,
+            CHANNEL_META[conv.channel].label,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        );
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [conversations, channelFilter, onlyUnassigned, search]);
+  }, [conversations, channelFilter, urgencyFilter, onlyUnassigned, search]);
 
   const activeConversation: ChatConversationItem | null = useMemo(() => {
     if (!selectedId) return filteredConversations[0] ?? null;
@@ -236,13 +300,22 @@ export function ChatClientView({
     );
   }, [conversations, filteredConversations, selectedId]);
 
-  const unassignedCount = useMemo(
-    () => conversations.filter((c) => !c.assignedTo).length,
-    [conversations]
-  );
+  const hasActiveFilters =
+    channelFilter !== "all" ||
+    urgencyFilter !== "all" ||
+    onlyUnassigned ||
+    search.trim().length > 0;
+
+  function clearFilters() {
+    setChannelFilter("all");
+    setUrgencyFilter("all");
+    setOnlyUnassigned(false);
+    setSearch("");
+  }
 
   function handleSelectConversation(conv: ChatConversationItem) {
     setSelectedId(conv.id);
+    setMobilePane("thread");
     if (conv.unreadCount > 0) {
       updateConversations((prev) =>
         prev.map((item) =>
@@ -261,12 +334,15 @@ export function ChatClientView({
     try {
       const res = await getChatMessageMediaUrlAction(messageId);
       if (!res.ok || !res.data?.url) {
-        setError(res.error ?? "No se pudo abrir el adjunto.");
+        toast.error(
+          "No se pudo abrir el adjunto",
+          res.error ?? "Intenta nuevamente."
+        );
         return;
       }
       window.open(res.data.url, "_blank", "noopener,noreferrer");
     } catch {
-      setError("No se pudo abrir el adjunto privado.");
+      toast.error("No se pudo abrir el adjunto privado.");
     } finally {
       setOpeningMediaId(null);
     }
@@ -274,17 +350,15 @@ export function ChatClientView({
 
   function handleSendMessage(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!activeConversation || isSending) return;
-    const clean = draftBody.trim();
-    if (!clean) return;
-
+    if (!activeConversation || !draftBody.trim() || isSending) return;
+    const convId = activeConversation.id;
+    const text = draftBody.trim();
     setError(null);
-    setNotice(null);
 
     startSendTransition(async () => {
       const res = await sendChatMessageAction({
-        conversationId: activeConversation.id,
-        body: clean,
+        conversationId: convId,
+        body: text,
       });
 
       if (!res.ok) {
@@ -293,13 +367,33 @@ export function ChatClientView({
       }
 
       setDraftBody("");
-      if (res.notice) setNotice(res.notice);
+      if (res.data) {
+        const createdMessage = res.data;
+        updateConversations((prev) =>
+          prev.map((item) =>
+            item.id === convId
+              ? {
+                  ...item,
+                  unreadCount: 0,
+                  awaitingReplySince: null,
+                  lastMessagePreview: createdMessage.body.slice(0, 180),
+                  lastMessageAt: createdMessage.createdAt,
+                  messages: [...item.messages, createdMessage],
+                }
+              : item
+          )
+        );
+      }
+      if (res.notice) {
+        toast.info("Mensaje guardado", res.notice);
+      }
       router.refresh();
     });
   }
 
   function handleToggleAiMode() {
     if (!activeConversation || isMutating) return;
+    const convId = activeConversation.id;
     const nextMode =
       activeConversation.aiMode === "ai_active"
         ? "human_takeover"
@@ -308,161 +402,182 @@ export function ChatClientView({
     setError(null);
     startMutateTransition(async () => {
       const res = await toggleConversationAiModeAction({
-        conversationId: activeConversation.id,
+        conversationId: convId,
         aiMode: nextMode,
       });
       if (!res.ok) {
-        setError(res.error ?? "No se pudo cambiar el modo de respuesta.");
+        toast.error("No se pudo cambiar el modo", res.error);
         return;
       }
+      updateConversations((prev) =>
+        prev.map((item) =>
+          item.id === convId ? { ...item, aiMode: nextMode } : item
+        )
+      );
+      toast.success(
+        nextMode === "human_takeover"
+          ? "Control humano activado"
+          : "Gest AI reactivado",
+        nextMode === "human_takeover"
+          ? "Ahora respondes manualmente este hilo."
+          : "Gest AI volverá a asistir esta conversación."
+      );
+      router.refresh();
+    });
+  }
+
+  function handleUrgencyChange(nextUrgency: ChatUrgency) {
+    if (!activeConversation || isMutating) return;
+    const convId = activeConversation.id;
+    startMutateTransition(async () => {
+      const res = await updateConversationUrgencyAction({
+        conversationId: convId,
+        urgency: nextUrgency,
+      });
+      if (!res.ok) {
+        toast.error("No se pudo actualizar la urgencia", res.error);
+        return;
+      }
+      updateConversations((prev) =>
+        prev.map((item) =>
+          item.id === convId
+            ? {
+                ...item,
+                aiUrgency: nextUrgency,
+                aiUrgencyReason: "Ajustado manualmente desde Inbox",
+              }
+            : item
+        )
+      );
+      toast.success("Urgencia actualizada", CHAT_URGENCY_META[nextUrgency].label);
       router.refresh();
     });
   }
 
   function handleAssignAgent(agentId: string) {
     if (!activeConversation || isMutating) return;
-    setError(null);
+    const convId = activeConversation.id;
+    const nextAssigned = agentId || null;
+    const nextAgentName =
+      data.agents.find((a) => a.id === agentId)?.label ?? null;
+
     startMutateTransition(async () => {
       const res = await assignConversationAgentAction({
-        conversationId: activeConversation.id,
-        assignedTo: agentId || null,
+        conversationId: convId,
+        assignedTo: nextAssigned,
       });
       if (!res.ok) {
-        setError(res.error ?? "No se pudo asignar la conversación.");
+        toast.error("No se pudo asignar el agente", res.error);
         return;
       }
+      updateConversations((prev) =>
+        prev.map((item) =>
+          item.id === convId
+            ? {
+                ...item,
+                assignedTo: nextAssigned,
+                assignedAgentName: nextAgentName,
+              }
+            : item
+        )
+      );
+      toast.success(
+        "Responsable actualizado",
+        nextAgentName ?? "Sin asignar (cola general)"
+      );
       router.refresh();
     });
   }
 
   function handleCreateConversation(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!newContactId || isMutating) return;
+    if (isMutating || !newContactId) return;
     setError(null);
-    setNotice(null);
 
     startMutateTransition(async () => {
       const res = await createConversationAction({
         contactId: newContactId,
         channel: newChannel,
         propertyId: newPropertyId || undefined,
-        initialMessage: newInitialMsg.trim() || undefined,
+        initialMessage: newInitialMsg || undefined,
       });
-
       if (!res.ok || !res.data) {
-        setError(res.error ?? "No se pudo iniciar la conversación.");
+        setError(res.error ?? "No se pudo abrir la conversación.");
         return;
       }
-
-      setSelectedId(res.data.conversationId);
       setNewChatModalOpen(false);
       setNewInitialMsg("");
-      if (res.notice) setNotice(res.notice);
+      setSelectedId(res.data.conversationId);
+      setMobilePane("thread");
+      toast.success("Conversación lista");
       router.refresh();
-    });
-  }
-
-  function openVisitModal() {
-    if (!activeConversation) return;
-    setVisitTitle(
-      activeConversation.propertyTitle
-        ? `Visita ${activeConversation.propertyTitle} — ${activeConversation.contact.fullName}`
-        : `Visita con ${activeConversation.contact.fullName}`
-    );
-    setVisitModalOpen(true);
-  }
-
-  function handleScheduleVisit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!activeConversation || isMutating) return;
-    setError(null);
-    setNotice(null);
-
-    startMutateTransition(async () => {
-      const res = await scheduleVisitFromChatAction({
-        conversationId: activeConversation.id,
-        title: visitTitle,
-        date: visitDate,
-        startTime: visitStart,
-        endTime: visitEnd,
-        propertyId: activeConversation.propertyId ?? undefined,
-        reminder24hEnabled: visitReminder24h,
-      });
-
-      if (!res.ok) {
-        setError(res.error ?? "No se pudo agendar la visita.");
-        return;
-      }
-
-      setVisitModalOpen(false);
-      setNotice(
-        res.data?.dealAdvanced
-          ? "Visita agendada con aviso 24h y oportunidad movida automáticamente a 'Visita pendiente'."
-          : "Visita agendada en Calendario con recordatorio 24h."
-      );
-      router.refresh();
+      void syncInboxSnapshot(res.data.conversationId);
     });
   }
 
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
-            Chat — Inbox Multicanal
-          </h1>
-          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            WhatsApp, Instagram y Messenger vía Zernio API con pausa humana
-            (Human Takeover) y contexto inmobiliario en vivo.
-          </p>
-        </div>
+    <div className="space-y-4 pb-24 lg:pb-6">
+      <PageHeader
+        kicker={`Inbox unificado · Orden FIFO (${awaitingCount} esperando respuesta)`}
+        title="Chat"
+        subtitle="WhatsApp, Instagram, Messenger y Portales en una sola cola ordenada por llegada y priorizada por urgencia IA."
+        actions={
+          <>
+            {canUseAi ? (
+              <Button
+                variant="ai"
+                onClick={() =>
+                  openGestAiCopilot(
+                    activeConversation
+                      ? `Resume el hilo con ${activeConversation.contact.fullName} y sugiéreme la mejor respuesta.`
+                      : "Resume los chats urgentes y pendientes de respuesta del Inbox."
+                  )
+                }
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Consultar a Gest AI
+              </Button>
+            ) : null}
 
-        <div className="flex flex-wrap items-center gap-2">
-          {data.canManageChannels ? (
-            <button
-              type="button"
-              onClick={() => setChannelsModalOpen(true)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-zinc-200/80 bg-white px-4 text-xs font-medium text-zinc-700 hover:border-emerald-500/40 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
-            >
-              <Plug className="h-3.5 w-3.5 text-emerald-500" />
-              Canales ({data.channelConnections.length})
-            </button>
-          ) : null}
+            {data.canManageChannels ? (
+              <Button
+                variant="secondary"
+                onClick={() => setChannelsModalOpen(true)}
+              >
+                <Plug className="h-3.5 w-3.5" />
+                Canales ({data.channelConnections.length})
+              </Button>
+            ) : null}
 
-          {data.canWrite ? (
-            <button
-              type="button"
-              onClick={() => setNewChatModalOpen(true)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
-            >
-              <Plus className="h-4 w-4" />
-              Nueva conversación
-            </button>
-          ) : null}
-        </div>
-      </header>
+            {data.canWrite ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setError(null);
+                  setNewChatModalOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                Nueva conversación
+              </Button>
+            ) : null}
+          </>
+        }
+      />
 
-      {/* Honest banner when Zernio API key is not configured yet */}
+      {/* Aviso ejecutivo limpio cuando falta conectar canales externos */}
       {!data.zernioConfigured ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div>
-              <span className="font-semibold">
-                Conexión de canales pendiente:
-              </span>{" "}
-              Todas las conversaciones y mensajes se guardan con normalidad,
-              pero el envío saliente hacia WhatsApp, Instagram y Messenger
-              quedará en estado <em>En cola</em> hasta activar la integración de
-              Zernio en el servidor.
-            </div>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/25 bg-amber-500/[0.08] px-4 py-2.5 text-xs text-amber-800 dark:border-amber-400/20 dark:text-amber-200">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            El historial y las respuestas se guardan en Gest. Conecta tus canales
+            oficiales para activar el envío saliente en vivo.
+          </span>
           {data.canManageChannels ? (
             <button
               type="button"
               onClick={() => setChannelsModalOpen(true)}
-              className="rounded-full border border-amber-600/30 bg-white/70 px-3 py-1 font-semibold text-amber-900 hover:bg-white dark:bg-black/30 dark:text-amber-200"
+              className="font-semibold underline underline-offset-2"
             >
               Configurar canales
             </button>
@@ -470,262 +585,460 @@ export function ChatClientView({
         </div>
       ) : null}
 
-      {error ? (
-        <InlineAlert
-          variant="error"
-          message={error}
-          onDismiss={() => setError(null)}
-        />
-      ) : null}
+      {/* Conmutador móvil (2 vistas limpias: Conversaciones | Chat) */}
+      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--bg-inset)] p-1 ring-1 ring-inset ring-[var(--border-subtle)] lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane("list")}
+          className={cn(
+            "rounded-xl py-2 text-xs font-semibold transition-colors",
+            mobilePane === "list"
+              ? "bg-emerald-600 text-white dark:bg-emerald-400 dark:text-[#090A0A]"
+              : "text-[var(--text-secondary)]"
+          )}
+        >
+          Conversaciones ({filteredConversations.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane("thread")}
+          className={cn(
+            "rounded-xl py-2 text-xs font-semibold transition-colors",
+            mobilePane === "thread"
+              ? "bg-emerald-600 text-white dark:bg-emerald-400 dark:text-[#090A0A]"
+              : "text-[var(--text-secondary)]"
+          )}
+        >
+          Chat activo
+        </button>
+      </div>
 
-      {notice ? (
-        <InlineAlert
-          variant="success"
-          message={notice}
-          onDismiss={() => setNotice(null)}
-        />
-      ) : null}
+      {/* LAYOUT CLÁSICO Y LIMPIO EN 2 COLUMNAS */}
+      <div className="grid gap-4 lg:grid-cols-12">
+        {/* COLUMNA IZQUIERDA (4 cols): Cola FIFO unificada + Canal/Portal + Urgencia IA */}
+        <SurfaceCard
+          padding="none"
+          className={cn(
+            "flex h-[calc(100vh-230px)] min-h-[520px] flex-col overflow-hidden lg:col-span-4",
+            mobilePane === "thread" ? "hidden lg:flex" : "flex"
+          )}
+        >
+          {/* Buscador + Filtros Canal & Urgencia IA */}
+          <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar contacto, propiedad o mensaje..."
+                className="h-9 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] pl-9 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
+              />
+              {search ? (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  aria-label="Limpiar búsqueda"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-[var(--text-muted)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              ) : null}
+            </div>
 
-      {/* Official 3-Column Inbox Layout per BRIEF.md */}
-      <div className="grid min-h-[620px] gap-4 lg:grid-cols-12">
-        {/* LEFT COLUMN: Omnichannel Thread List */}
-        <section className="flex flex-col rounded-3xl border border-zinc-200/70 bg-white p-3.5 lg:col-span-3 dark:border-white/[0.06] dark:bg-[#111313]">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar conversación..."
-              className="h-9 w-full rounded-full border border-zinc-200/80 bg-[#F7F9F8] pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-            />
-          </div>
+            {/* Filtro por Canal / Portal */}
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all", label: "Todos" },
+                  { id: "whatsapp", label: "WhatsApp" },
+                  { id: "instagram", label: "Instagram" },
+                  { id: "messenger", label: "Messenger" },
+                  { id: "portal", label: "Portales" },
+                ] as const
+              ).map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setChannelFilter(ch.id)}
+                  className={cn(
+                    "rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors",
+                    channelFilter === ch.id
+                      ? "bg-emerald-600 text-white dark:bg-emerald-400 dark:text-[#090A0A]"
+                      : "bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {ch.label}
+                </button>
+              ))}
+            </div>
 
-          {/* Channel Filter Chips */}
-          <div className="mt-2.5 flex flex-wrap gap-1">
-            {[
-              { id: "all", label: "Todos" },
-              { id: "whatsapp", label: "WhatsApp" },
-              { id: "instagram", label: "IG" },
-              { id: "messenger", label: "Messenger" },
-            ].map((chip) => (
+            {/* Filtro por Urgencia IA + Sin asignar */}
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all", label: "Urgencia: Todas" },
+                  {
+                    id: "urgent",
+                    label: `Urgente (${urgencyCounts.urgent})`,
+                  },
+                  { id: "high", label: `Alta (${urgencyCounts.high})` },
+                  { id: "normal", label: `Normal (${urgencyCounts.normal})` },
+                ] as const
+              ).map((u) => {
+                const active = urgencyFilter === u.id;
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => setUrgencyFilter(u.id)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors",
+                      active
+                        ? u.id === "urgent"
+                          ? "border-red-500 bg-red-500 text-white"
+                          : u.id === "high"
+                            ? "border-amber-500 bg-amber-500 text-zinc-950"
+                            : "border-emerald-500/40 bg-emerald-500/14 text-emerald-700 dark:text-emerald-300"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    )}
+                  >
+                    {u.label}
+                  </button>
+                );
+              })}
+
               <button
-                key={chip.id}
                 type="button"
-                onClick={() => setChannelFilter(chip.id)}
+                onClick={() => setOnlyUnassigned((v) => !v)}
                 className={cn(
-                  "rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
-                  channelFilter === chip.id
-                    ? "bg-emerald-500 text-zinc-950"
-                    : "border border-zinc-200/80 text-zinc-600 hover:text-zinc-950 dark:border-white/[0.08] dark:text-zinc-400 dark:hover:text-zinc-100"
+                  "rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-colors",
+                  onlyUnassigned
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)]"
                 )}
               >
-                {chip.label}
+                Sin asignar ({unassignedCount})
               </button>
-            ))}
 
-            <button
-              type="button"
-              onClick={() => setOnlyUnassigned((v) => !v)}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors",
-                onlyUnassigned
-                  ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                  : "border border-zinc-200/80 text-zinc-600 dark:border-white/[0.08] dark:text-zinc-400"
-              )}
-            >
-              <Inbox className="h-3 w-3" />
-              Sin asignar ({unassignedCount})
-            </button>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  Limpiar
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          {/* Threads */}
-          <div className="mt-3 flex-1 space-y-1.5 overflow-y-auto">
+          {/* Lista de hilos FIFO */}
+          <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
             {filteredConversations.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-zinc-300/80 px-3 py-10 text-center text-xs text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
-                <MessageSquare className="mx-auto mb-2 h-5 w-5 text-zinc-400" />
-                No hay conversaciones todavía. Inicia una con{" "}
-                <strong>Nueva conversación</strong> o conecta un canal Zernio.
+              <div className="p-6 text-center">
+                <Inbox className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
+                <p className="mt-2 text-xs font-semibold text-[var(--text-primary)]">
+                  Sin conversaciones con estos filtros
+                </p>
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="mt-2 text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                  >
+                    Ver todas las conversaciones
+                  </button>
+                ) : null}
               </div>
             ) : (
               filteredConversations.map((conv) => {
                 const isSelected = activeConversation?.id === conv.id;
                 const chMeta = CHANNEL_META[conv.channel];
+                const urgMeta = CHAT_URGENCY_META[conv.aiUrgency];
+                const isWaiting = conv.awaitingReplySince !== null;
 
                 return (
-                    <button
-                      key={conv.id}
-                      type="button"
-                      onClick={() => handleSelectConversation(conv)}
+                  <button
+                    key={conv.id}
+                    type="button"
+                    onClick={() => handleSelectConversation(conv)}
                     className={cn(
-                      "w-full rounded-2xl border p-3 text-left transition-colors",
+                      "flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors",
                       isSelected
-                        ? "border-emerald-500/50 bg-emerald-500/[0.08] dark:border-emerald-400/45 dark:bg-emerald-400/[0.09]"
-                        : "border-zinc-200/70 bg-[#F7F9F8]/60 hover:bg-white dark:border-white/[0.05] dark:bg-[#090A0A]/60 dark:hover:bg-[#151818]"
+                        ? "bg-emerald-500/[0.10] dark:bg-emerald-400/[0.10]"
+                        : "hover:bg-[var(--bg-hover)]/60"
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-zinc-950 dark:text-zinc-100">
-                        {conv.contact.fullName}
-                      </span>
-                      {conv.unreadCount > 0 ? (
-                        <span className="rounded-full bg-emerald-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-950">
-                          {conv.unreadCount}
-                        </span>
-                      ) : null}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "h-2 w-2 shrink-0 rounded-full",
+                            urgMeta.dotClass
+                          )}
+                          title={`Urgencia IA: ${urgMeta.label}`}
+                        />
+                        <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          {conv.contact.fullName}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {conv.unreadCount > 0 ? (
+                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 font-mono text-[10px] font-bold tabular-nums text-white dark:bg-emerald-400 dark:text-[#090A0A]">
+                            {conv.unreadCount}
+                          </span>
+                        ) : null}
+                        {conv.lastMessageAt ? (
+                          <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                            {formatDateTimeInTimezone(
+                              conv.awaitingReplySince ?? conv.lastMessageAt,
+                              data.organizationTimezone
+                            )}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
 
-                    <p className="mt-1 line-clamp-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {conv.lastMessagePreview || "Sin mensajes aún"}
-                    </p>
-
-                    <div className="mt-2 flex flex-wrap items-center gap-1">
+                    {/* Badges: Canal + Urgencia IA + Esperando FIFO */}
+                    <div className="flex flex-wrap items-center gap-1">
                       <span
                         className={cn(
-                          "rounded-full border px-1.5 py-0.5 text-[9px] font-semibold",
+                          "rounded-full border px-1.5 py-0.2 text-[10px] font-semibold",
                           chMeta.badgeClass
                         )}
                       >
                         {chMeta.label}
                       </span>
 
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold",
-                          conv.aiMode === "ai_active"
-                            ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                            : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                        )}
-                      >
-                        {conv.aiMode === "ai_active" ? (
-                          <>
-                            <Bot className="h-2.5 w-2.5" />
-                            IA activa
-                          </>
-                        ) : (
-                          <>
-                            <Hand className="h-2.5 w-2.5" />
-                            Humano
-                          </>
-                        )}
+                      {conv.aiUrgency !== "normal" ? (
+                        <span
+                          className={cn(
+                            "rounded-full border px-1.5 py-0.2 text-[10px] font-semibold",
+                            urgMeta.badgeClass
+                          )}
+                        >
+                          IA: {urgMeta.label}
+                        </span>
+                      ) : null}
+
+                      {isWaiting ? (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                          <Clock className="h-2.5 w-2.5" />
+                          Esperando
+                        </span>
+                      ) : null}
+
+                      <span className="ml-auto text-[10px] text-[var(--text-muted)]">
+                        {conv.aiMode === "ai_active" ? "IA activa" : "Humano"}
                       </span>
                     </div>
+
+                    {conv.propertyTitle ? (
+                      <p className="flex items-center gap-1 truncate text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <Building2 className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{conv.propertyTitle}</span>
+                      </p>
+                    ) : null}
+
+                    <p className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+                      {conv.lastMessagePreview || "Sin mensajes aún"}
+                    </p>
                   </button>
                 );
               })
             )}
           </div>
-        </section>
+        </SurfaceCard>
 
-        {/* CENTER COLUMN: Active Conversation Thread */}
-        <section className="flex flex-col rounded-3xl border border-zinc-200/70 bg-white lg:col-span-6 dark:border-white/[0.06] dark:bg-[#111313]">
+        {/* COLUMNA DERECHA (8 cols): Hilo limpio + Píldora propiedad clicable + Toggle IA/Humano + Compositor */}
+        <SurfaceCard
+          padding="none"
+          className={cn(
+            "flex h-[calc(100vh-230px)] min-h-[520px] flex-col overflow-hidden lg:col-span-8",
+            mobilePane === "list" ? "hidden lg:flex" : "flex"
+          )}
+        >
           {!activeConversation ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <MessageSquare className="h-8 w-8 text-emerald-500 dark:text-emerald-400" />
-              <p className="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Selecciona o inicia una conversación
-              </p>
-              <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-                Aquí verás el historial multicanal completo, la publicación
-                consultada y el interruptor de Human Takeover.
-              </p>
+            <div className="flex flex-1 items-center justify-center p-8">
+              <EmptyState
+                icon={<MessageSquare className="h-5 w-5" />}
+                title="Selecciona una conversación"
+                description="Elige cualquier hilo de la cola FIFO para leer el historial completo y responder."
+              />
             </div>
           ) : (
             <>
-              {/* Conversation Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 px-5 py-3.5 dark:border-white/[0.06]">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                      {activeConversation.contact.fullName}
-                    </h2>
-                    <span
-                      className={cn(
-                        "rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                        CHANNEL_META[activeConversation.channel].badgeClass
-                      )}
-                    >
-                      {CHANNEL_META[activeConversation.channel].label}
-                    </span>
+              {/* Cabecera limpia del hilo */}
+              <div className="space-y-2.5 border-b border-[var(--border-subtle)] px-4 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {activeConversation.contact.fullName}
+                      </h2>
+                      <span
+                        className={cn(
+                          "rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                          CHANNEL_META[activeConversation.channel].badgeClass
+                        )}
+                      >
+                        {CHANNEL_META[activeConversation.channel].label}
+                      </span>
+                      <span
+                        className={cn(
+                          "rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                          CHAT_URGENCY_META[activeConversation.aiUrgency]
+                            .badgeClass
+                        )}
+                        title={
+                          activeConversation.aiUrgencyReason ??
+                          "Categorizado por Gest AI"
+                        }
+                      >
+                        Urgencia:{" "}
+                        {CHAT_URGENCY_META[activeConversation.aiUrgency].label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {activeConversation.contact.phone ||
+                        activeConversation.contact.email ||
+                        activeConversation.externalThreadId}
+                      {activeConversation.aiUrgencyReason
+                        ? ` · ${activeConversation.aiUrgencyReason}`
+                        : ""}
+                    </p>
                   </div>
 
-                  {/* Property Context Pill per BRIEF.md ("Publicación: ...") */}
-                  {activeConversation.propertyTitle ? (
-                    <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/[0.08] px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-400/25 dark:text-emerald-300">
-                      <Building2 className="h-3 w-3" />
-                      Publicación:{" "}
-                      {activeConversation.propertyCode
-                        ? `[${activeConversation.propertyCode}] `
-                        : ""}
-                      {activeConversation.propertyTitle}
-                    </div>
-                  ) : null}
+                  {/* Controles compactos: Responsable + Urgencia + Toggle IA/Responder yo */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {data.canWrite ? (
+                      <>
+                        <select
+                          aria-label="Cambiar urgencia de la conversación"
+                          value={activeConversation.aiUrgency}
+                          disabled={isMutating}
+                          onChange={(e) =>
+                            handleUrgencyChange(e.target.value as ChatUrgency)
+                          }
+                          className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+                        >
+                          <option value="urgent">Urgente</option>
+                          <option value="high">Alta</option>
+                          <option value="normal">Normal</option>
+                        </select>
+
+                        <select
+                          aria-label="Asignar responsable"
+                          value={activeConversation.assignedTo ?? ""}
+                          disabled={isMutating}
+                          onChange={(e) => handleAssignAgent(e.target.value)}
+                          className="h-8 max-w-[165px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+                        >
+                          <option value="">Sin asignar</option>
+                          {data.agents.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          disabled={isMutating}
+                          onClick={handleToggleAiMode}
+                          className={cn(
+                            "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-50",
+                            activeConversation.aiMode === "ai_active"
+                              ? "border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/30 dark:text-emerald-300"
+                              : "bg-amber-500 text-zinc-950 hover:bg-amber-400"
+                          )}
+                        >
+                          {activeConversation.aiMode === "ai_active" ? (
+                            <>
+                              <Hand className="h-3.5 w-3.5" />
+                              Responder yo
+                            </>
+                          ) : (
+                            <>
+                              <Bot className="h-3.5 w-3.5" />
+                              Reactivar IA
+                            </>
+                          )}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
 
-                {/* Human Takeover Toggle */}
-                {data.canWrite ? (
-                  <button
-                    type="button"
-                    disabled={isMutating}
-                    onClick={handleToggleAiMode}
-                    className={cn(
-                      "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-colors disabled:opacity-50",
-                      activeConversation.aiMode === "ai_active"
-                        ? "border border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
-                        : "border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                    )}
-                  >
-                    {activeConversation.aiMode === "ai_active" ? (
-                      <>
-                        <Hand className="h-3.5 w-3.5" />
-                        Tomar control (Human Takeover)
-                      </>
-                    ) : (
-                      <>
-                        <Bot className="h-3.5 w-3.5" />
-                        Reactivar Gest AI
-                      </>
-                    )}
-                  </button>
-                ) : (
-                  <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/80 px-3 text-[11px] font-medium text-zinc-500 dark:border-white/[0.08] dark:text-zinc-400">
-                    {activeConversation.aiMode === "ai_active"
-                      ? "Modo: IA activa"
-                      : "Modo: Human Takeover"}
-                  </span>
-                )}
+                {/* Píldora de propiedad consultada con salto directo a /properties */}
+                {activeConversation.propertyId &&
+                activeConversation.propertyTitle ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.08] px-3 py-2 text-xs">
+                    <span className="flex min-w-0 items-center gap-2 font-medium text-emerald-800 dark:text-emerald-200">
+                      <Building2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate">
+                        Propiedad consultada:{" "}
+                        <strong>
+                          {activeConversation.propertyCode
+                            ? `[${activeConversation.propertyCode}] `
+                            : ""}
+                          {activeConversation.propertyTitle}
+                        </strong>
+                      </span>
+                    </span>
+                    <Link
+                      href={`/properties?propertyId=${activeConversation.propertyId}`}
+                      prefetch
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-500 dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300"
+                    >
+                      Ver propiedad
+                      <ArrowUpRight className="h-3 w-3" />
+                    </Link>
+                  </div>
+                ) : null}
               </div>
 
-              {/* Messages Feed */}
-              <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {/* Historial de mensajes */}
+              <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+                {error ? (
+                  <InlineAlert
+                    variant="error"
+                    message={error}
+                    onDismiss={() => setError(null)}
+                  />
+                ) : null}
+
                 {activeConversation.messages.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-zinc-300/80 py-10 text-center text-xs text-zinc-500 dark:border-white/[0.08]">
-                    Conversación iniciada. Escribe el primer mensaje debajo o
-                    usa una respuesta rápida.
+                  <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+                    Aún no hay mensajes en esta conversación.
                   </div>
                 ) : (
                   activeConversation.messages.map((msg) => {
-                    const isOutbound = msg.direction === "outbound";
+                    const isInbound = msg.direction === "inbound";
                     const isAi = msg.senderType === "ai_agent";
 
                     return (
                       <div
                         key={msg.id}
                         className={cn(
-                          "flex flex-col",
-                          isOutbound ? "items-end" : "items-start"
+                          "flex flex-col gap-1",
+                          isInbound ? "items-start" : "items-end"
                         )}
                       >
-                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                          <span className="font-semibold">
-                            {isAi
-                              ? "IA · Gest AI"
-                              : msg.senderType === "user"
-                                ? msg.senderDisplayName
-                                : activeConversation.contact.fullName}
+                        <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                          {isAi ? (
+                            <Bot className="h-3 w-3 text-emerald-500" />
+                          ) : isInbound ? (
+                            <User className="h-3 w-3" />
+                          ) : null}
+                          <span className="font-medium">
+                            {msg.senderDisplayName}
                           </span>
-                          <span>·</span>
-                          <span className="font-mono">
+                          <span className="font-mono tabular-nums">
+                            ·{" "}
                             {formatDateTimeInTimezone(
                               msg.createdAt,
                               data.organizationTimezone
@@ -735,20 +1048,25 @@ export function ChatClientView({
 
                         <div
                           className={cn(
-                            "max-w-[85%] break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[82%]",
-                            isOutbound
-                              ? isAi
-                                ? "border border-emerald-500/30 bg-emerald-500/15 text-zinc-950 dark:text-zinc-100"
-                                : "bg-emerald-500 text-zinc-950"
-                              : "border border-zinc-200/80 bg-[#F7F9F8] text-zinc-900 dark:border-white/[0.07] dark:bg-[#090A0A] dark:text-zinc-100"
+                            "max-w-[82%] break-words rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed",
+                            isInbound
+                              ? "rounded-tl-sm bg-[var(--bg-inset)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-subtle)]"
+                              : isAi
+                                ? "rounded-tr-sm border border-emerald-500/30 bg-emerald-500/12 text-[var(--text-primary)]"
+                                : "rounded-tr-sm bg-emerald-600 text-white dark:bg-emerald-400 dark:text-[#090A0A]"
                           )}
                         >
                           {msg.hasMedia ? (
                             <button
                               type="button"
                               disabled={openingMediaId !== null}
-                              onClick={() => handleOpenMessageMedia(msg.id)}
-                              className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                              onClick={() => void handleOpenMessageMedia(msg.id)}
+                              className={cn(
+                                "mb-1.5 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50",
+                                !isInbound && !isAi
+                                  ? "border-white/30 bg-white/15 text-white hover:bg-white/25 dark:border-black/20 dark:bg-black/15 dark:text-[#090A0A]"
+                                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                              )}
                             >
                               {openingMediaId === msg.id ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -767,11 +1085,12 @@ export function ChatClientView({
                                     : "Abrir documento")}
                             </button>
                           ) : null}
+
                           {msg.body ? <div>{msg.body}</div> : null}
                         </div>
 
-                        {isOutbound ? (
-                          <span className="mt-1 px-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        {!isInbound ? (
+                          <span className="text-[10px] text-[var(--text-muted)]">
                             {DELIVERY_STATUS_LABELS[msg.deliveryStatus]}
                           </span>
                         ) : null}
@@ -779,440 +1098,168 @@ export function ChatClientView({
                     );
                   })
                 )}
+                <div ref={feedEndRef} />
               </div>
 
-              {/* Composer */}
+              {/* Compositor clásico limpio */}
               {data.canWrite ? (
                 <form
                   onSubmit={handleSendMessage}
-                  className="border-t border-zinc-200/70 p-3.5 dark:border-white/[0.06]"
+                  className="border-t border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3"
                 >
                   <div className="flex items-end gap-2">
                     <textarea
-                      rows={2}
+                      rows={1}
                       value={draftBody}
-                      onChange={(e) => setDraftBody(e.target.value)}
                       disabled={isSending}
-                      placeholder="Escribe una respuesta al cliente..."
-                      className="flex-1 resize-none rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2.5 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-500/60 focus:outline-none dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
+                      onChange={(e) => setDraftBody(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          if (draftBody.trim() && !isSending) {
+                            e.currentTarget.form?.requestSubmit();
+                          }
+                        }
+                      }}
+                      placeholder={`Responder a ${activeConversation.contact.fullName} por ${CHANNEL_META[activeConversation.channel].label}...`}
+                      className="max-h-28 min-h-[40px] flex-1 resize-none rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/60 focus:outline-none"
                     />
-                    <button
+                    <Button
                       type="submit"
-                      disabled={isSending || !draftBody.trim()}
-                      aria-label="Enviar mensaje"
-                      className="inline-flex h-10 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
+                      variant="primary"
+                      isPending={isSending}
+                      disabled={!draftBody.trim()}
                     >
-                      {isSending ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" />
-                      )}
+                      <Send className="h-3.5 w-3.5" />
                       Enviar
-                    </button>
+                    </Button>
                   </div>
                 </form>
               ) : (
-                <div className="border-t border-zinc-200/70 px-4 py-3 text-center text-xs text-zinc-500 dark:border-white/[0.06] dark:text-zinc-400">
-                  Vista en solo lectura: necesitas el permiso{" "}
-                  <code className="font-mono">chat:write</code> para responder o
-                  tomar control de conversaciones.
+                <div className="border-t border-[var(--border-subtle)] px-4 py-2.5 text-center text-[11px] text-[var(--text-muted)]">
+                  Tu rol tiene permiso de solo lectura en el Inbox.
                 </div>
               )}
             </>
           )}
-        </section>
-
-        {/* RIGHT COLUMN: Contact Context, AI Suggestion, Quick Replies & Schedule Visit */}
-        <aside className="flex flex-col space-y-4 rounded-3xl border border-zinc-200/70 bg-white p-4 lg:col-span-3 dark:border-white/[0.06] dark:bg-[#111313]">
-          {!activeConversation ? (
-            <div className="flex flex-1 items-center justify-center text-center text-xs text-zinc-400">
-              Ficha resumida del contacto
-            </div>
-          ) : (
-            <>
-              {/* Contact Summary */}
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                    <User className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="truncate text-sm font-semibold text-zinc-950 dark:text-zinc-100">
-                      {activeConversation.contact.fullName}
-                    </h3>
-                    <p className="truncate text-[11px] text-zinc-500">
-                      Origen: {activeConversation.contact.sourceChannel}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-3 space-y-1.5 rounded-2xl border border-zinc-200/70 bg-[#F7F9F8]/70 p-3 text-xs dark:border-white/[0.06] dark:bg-[#090A0A]/70">
-                  {activeConversation.contact.phone ? (
-                    <div className="flex justify-between gap-2">
-                      <span className="text-zinc-500">Teléfono</span>
-                      <span className="font-mono text-zinc-900 dark:text-zinc-100">
-                        {activeConversation.contact.phone}
-                      </span>
-                    </div>
-                  ) : null}
-                  {activeConversation.contact.budgetMin !== null ||
-                  activeConversation.contact.budgetMax !== null ? (
-                    <div className="flex justify-between gap-2">
-                      <span className="text-zinc-500">Presupuesto</span>
-                      <span className="font-mono font-medium text-emerald-700 dark:text-emerald-300">
-                        {activeConversation.contact.budgetMin !== null
-                          ? formatMoney(
-                              activeConversation.contact.budgetMin,
-                              activeConversation.contact.currency
-                            )
-                          : "—"}
-                        {" – "}
-                        {activeConversation.contact.budgetMax !== null
-                          ? formatMoney(
-                              activeConversation.contact.budgetMax,
-                              activeConversation.contact.currency
-                            )
-                          : "—"}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  <div className="pt-1">
-                    <label className="mb-1 block text-[11px] text-zinc-500">
-                      Agente asignado
-                    </label>
-                    <select
-                      value={activeConversation.assignedTo ?? ""}
-                      disabled={isMutating || !data.canWrite}
-                      onChange={(e) => handleAssignAgent(e.target.value)}
-                      className="h-8 w-full rounded-xl border border-zinc-200/80 bg-white px-2 text-xs text-zinc-800 disabled:opacity-60 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-200"
-                    >
-                      <option value="">Sin asignar (cola)</option>
-                      {data.agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {activeConversation.contact.tags.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {activeConversation.contact.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-white px-2 py-0.5 text-[10px] text-zinc-600 dark:border-white/[0.08] dark:bg-[#111313] dark:text-zinc-300"
-                        >
-                          <Tag className="h-2.5 w-2.5 text-emerald-500" />
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-
-              {/* Agendar visita CTA */}
-              {data.canWrite && data.canWriteCalendar ? (
-                <button
-                  type="button"
-                  onClick={openVisitModal}
-                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-                >
-                  <Calendar className="h-4 w-4" />
-                  Agendar visita
-                </button>
-              ) : null}
-
-              {/* Sugerencia IA */}
-              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] p-3 text-xs dark:border-emerald-400/20">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Sugerencia Gest AI
-                  </span>
-                  {canUseAi ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openGestAiCopilot(
-                          `Resume la conversación con ${activeConversation.contact.fullName} y sugiéreme una respuesta profesional para avanzar hacia una visita.`
-                        )
-                      }
-                      className="text-[11px] font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
-                    >
-                      Pedir a IA
-                    </button>
-                  ) : null}
-                </div>
-
-                {activeConversation.aiSuggestedReply ? (
-                  <div className="mt-2 space-y-2">
-                    <p className="text-zinc-700 dark:text-zinc-300">
-                      {activeConversation.aiSuggestedReply}
-                    </p>
-                    {data.canWrite ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftBody(
-                            activeConversation.aiSuggestedReply ?? ""
-                          )
-                        }
-                        className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-500/30 dark:text-emerald-200"
-                      >
-                        Usar sugerencia
-                      </button>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="mt-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                    Usa &quot;Pedir a IA&quot; para analizar el hilo y redactar
-                    una respuesta contextual.
-                  </p>
-                )}
-              </div>
-
-              {/* Quick Replies */}
-              {data.canWrite ? (
-                <div>
-                  <h4 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Respuestas rápidas
-                  </h4>
-                  <div className="mt-2 space-y-1.5">
-                    {QUICK_REPLIES.map((qr) => (
-                      <button
-                        key={qr.id}
-                        type="button"
-                        onClick={() => setDraftBody(qr.text)}
-                        className="w-full rounded-xl border border-zinc-200/70 bg-[#F7F9F8] px-2.5 py-2 text-left text-[11px] text-zinc-700 transition-colors hover:border-emerald-500/40 hover:bg-white dark:border-white/[0.06] dark:bg-[#090A0A] dark:text-zinc-300 dark:hover:bg-[#151818]"
-                      >
-                        <span className="block font-semibold text-zinc-900 dark:text-zinc-100">
-                          {qr.label}
-                        </span>
-                        <span className="line-clamp-1 text-zinc-500">
-                          {qr.text}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </>
-          )}
-        </aside>
+        </SurfaceCard>
       </div>
 
       {/* Modal: Nueva conversación */}
       <Modal
         open={newChatModalOpen}
         onClose={() => {
-          setNewChatModalOpen(false);
           setError(null);
+          setNewChatModalOpen(false);
         }}
         title="Iniciar conversación"
-        subtitle="Vincula el hilo a un contacto y opcionalmente a la propiedad consultada."
-        maxWidth="lg"
-        preventClose={isMutating}
-      >
-        <form onSubmit={handleCreateConversation} className="space-y-3.5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Contacto *
-                </label>
-                <select
-                  required
-                  value={newContactId}
-                  onChange={(e) => setNewContactId(e.target.value)}
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                >
-                  <option value="">Selecciona un contacto...</option>
-                  {data.contacts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                      {c.secondary ? ` (${c.secondary})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Canal
-                  </label>
-                  <select
-                    value={newChannel}
-                    onChange={(e) => setNewChannel(e.target.value as ChatChannel)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="whatsapp">WhatsApp (Zernio)</option>
-                    <option value="instagram">Instagram (Zernio)</option>
-                    <option value="messenger">Messenger (Zernio)</option>
-                    <option value="portal">Portal</option>
-                    <option value="telegram">Telegram</option>
-                    <option value="sms">SMS</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Propiedad consultada
-                  </label>
-                  <select
-                    value={newPropertyId}
-                    onChange={(e) => setNewPropertyId(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3 text-sm text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  >
-                    <option value="">Consulta general</option>
-                    {data.properties.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Primer mensaje (opcional)
-                </label>
-                <textarea
-                  rows={3}
-                  value={newInitialMsg}
-                  onChange={(e) => setNewInitialMsg(e.target.value)}
-                  placeholder="Hola! Te escribimos desde la inmobiliaria..."
-                  className="w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 py-2 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setNewChatModalOpen(false)}
-                  className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isMutating || !newContactId}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {isMutating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : null}
-                  {isMutating ? "Abriendo..." : "Abrir conversación"}
-                </button>
-              </div>
-            </form>
-      </Modal>
-
-      {/* Modal: Agendar visita desde el Inbox */}
-      <Modal
-        open={visitModalOpen && Boolean(activeConversation)}
-        onClose={() => {
-          setVisitModalOpen(false);
-          setError(null);
-        }}
-        title="Agendar visita"
-        subtitle="Se sincronizará con Calendario, Cronograma de hoy y embudo."
+        subtitle="Abre o retoma un hilo oficial con un contacto de tu agenda."
         maxWidth="md"
         preventClose={isMutating}
       >
-        <form onSubmit={handleScheduleVisit} className="space-y-3.5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Título de la visita *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={visitTitle}
-                  onChange={(e) => setVisitTitle(e.target.value)}
-                  className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-3.5 text-sm text-zinc-950 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                />
-              </div>
+        <form onSubmit={handleCreateConversation} className="space-y-3.5">
+          {error ? (
+            <InlineAlert
+              variant="error"
+              message={error}
+              onDismiss={() => setError(null)}
+            />
+          ) : null}
 
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Fecha
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={visitDate}
-                    onChange={(e) => setVisitDate(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-2 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Inicio
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={visitStart}
-                    onChange={(e) => setVisitStart(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-2 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Fin
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={visitEnd}
-                    onChange={(e) => setVisitEnd(e.target.value)}
-                    className="h-10 w-full rounded-2xl border border-zinc-200/80 bg-[#F7F9F8] px-2 font-mono text-xs text-zinc-900 dark:border-white/[0.08] dark:bg-[#090A0A] dark:text-zinc-100"
-                  />
-                </div>
-              </div>
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Contacto *
+            </label>
+            <select
+              required
+              value={newContactId}
+              onChange={(e) => setNewContactId(e.target.value)}
+              className="h-10 w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-inset)] px-3 text-xs text-[var(--text-primary)]"
+            >
+              <option value="">Seleccionar contacto...</option>
+              {data.contacts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label} {c.secondary ? `(${c.secondary})` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={visitReminder24h}
-                  onChange={(e) => setVisitReminder24h(e.target.checked)}
-                  className="h-4 w-4 rounded accent-emerald-500"
-                />
-                Programar aviso automático 24 horas antes
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                Canal oficial
               </label>
+              <select
+                value={newChannel}
+                onChange={(e) => setNewChannel(e.target.value as ChatChannel)}
+                className="h-10 w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-inset)] px-3 text-xs text-[var(--text-primary)]"
+              >
+                <option value="whatsapp">WhatsApp</option>
+                <option value="instagram">Instagram</option>
+                <option value="messenger">Messenger</option>
+                <option value="portal">Portal (Zonaprop / otro)</option>
+              </select>
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setVisitModalOpen(false)}
-                  className="h-9 rounded-full border border-zinc-200/80 px-4 text-xs font-medium text-zinc-700 dark:border-white/[0.08] dark:text-zinc-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isMutating}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {isMutating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : null}
-                  {isMutating ? "Agendando..." : "Confirmar visita"}
-                </button>
-              </div>
-            </form>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                Propiedad vinculada
+              </label>
+              <select
+                value={newPropertyId}
+                onChange={(e) => setNewPropertyId(e.target.value)}
+                className="h-10 w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-inset)] px-3 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">Opcional</option>
+                {data.properties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Primer mensaje (opcional)
+            </label>
+            <textarea
+              rows={3}
+              value={newInitialMsg}
+              onChange={(e) => setNewInitialMsg(e.target.value)}
+              placeholder="Hola, te escribimos desde la inmobiliaria..."
+              className="w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-inset)] p-3 text-xs text-[var(--text-primary)] focus:border-emerald-500/60 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              variant="secondary"
+              disabled={isMutating}
+              onClick={() => setNewChatModalOpen(false)}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              isPending={isMutating}
+              pendingLabel="Abriendo..."
+            >
+              Abrir chat
+            </Button>
+          </div>
+        </form>
       </Modal>
 
-      {/* Modal: Channel Connections */}
       {channelsModalOpen ? (
         <ChannelConnectionsModal
+          onClose={() => setChannelsModalOpen(false)}
           connections={data.channelConnections}
           zernioConfigured={data.zernioConfigured}
           zernioWebhookConfigured={data.zernioWebhookConfigured}
-          onClose={() => setChannelsModalOpen(false)}
         />
       ) : null}
     </div>

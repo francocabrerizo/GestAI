@@ -73,8 +73,10 @@ export async function createWorkOrderAction(
 export async function updateWorkOrderStatusAction(input: {
   workOrderId: string;
   status: WorkOrderStatus;
+  estimatedCost?: number | string;
   actualCost?: number | string;
   assignedMemberId?: string;
+  chargedTo?: "owner" | "tenant" | "agency";
 }): Promise<MaintenanceMutationResult> {
   const ctx = await getAuthContext();
   assertPermission(ctx, PERMISSIONS.MAINTENANCE_WRITE);
@@ -93,8 +95,10 @@ export async function updateWorkOrderStatusAction(input: {
       actorUserId: ctx.user.id,
       workOrderId: parsed.data.workOrderId,
       status: parsed.data.status,
+      estimatedCost: parsed.data.estimatedCost,
       actualCost: parsed.data.actualCost,
       assignedMemberId: parsed.data.assignedMemberId,
+      chargedTo: parsed.data.chargedTo,
       timezone: ctx.organization.timezone,
     });
 

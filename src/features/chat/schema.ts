@@ -50,6 +50,11 @@ export const toggleAiModeSchema = z.object({
   aiMode: z.enum(["ai_active", "human_takeover"]),
 });
 
+export const updateConversationUrgencySchema = z.object({
+  conversationId: z.string().uuid("Conversación inválida."),
+  urgency: z.enum(["urgent", "high", "normal"]),
+});
+
 export const assignConversationSchema = z.object({
   conversationId: z.string().uuid("Conversación inválida."),
   assignedTo: z.string().uuid("Agente inválido.").nullable(),

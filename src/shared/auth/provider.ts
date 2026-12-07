@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
+import { getSupabasePublicEnv } from "@/shared/db/env";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import type { Database } from "@/shared/db/types";
 
 export interface AuthProviderIdentity {
   id: string;
@@ -231,6 +234,49 @@ export async function completeUserPasswordChange(
     ok: true,
     data: identity,
   };
+}
+
+/**
+ * Cambio voluntario de contraseña:
+ * Verifica primero la contraseña actual contra un cliente efímero sin persistencia
+ * de sesión para que una clave mal escrita nunca cierre ni corrompa la sesión activa
+ * del navegador, y recién después actualiza la contraseña del usuario autenticado.
+ */
+export async function verifyCurrentPasswordAndChange(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<AuthActionResult<AuthProviderIdentity>> {
+  const identity = await getAuthenticatedIdentity();
+  if (!identity) {
+    return {
+      ok: false,
+      error: "Tu sesión expiró. Vuelve a iniciar sesión.",
+    };
+  }
+
+  const { url, anonKey } = getSupabasePublicEnv();
+  const ephemeralClient = createClient<Database>(url, anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+
+  const { error: verifyError } = await ephemeralClient.auth.signInWithPassword({
+    email: identity.email,
+    password: params.currentPassword,
+  });
+
+  if (verifyError) {
+    return {
+      ok: false,
+      error:
+        "La contraseña actual es incorrecta. Verifícala e intenta nuevamente.",
+    };
+  }
+
+  return completeUserPasswordChange(params.newPassword);
 }
 
 export async function deleteBrokerAuthAccount(userId: string): Promise<void> {

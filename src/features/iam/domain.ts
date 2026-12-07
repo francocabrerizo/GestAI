@@ -5,6 +5,106 @@ export const OWNER_ROLE_NAME = "Propietario";
 export const OWNER_ROLE_DESCRIPTION =
   "Rol fundador de la organización con acceso completo a todos los módulos.";
 
+export interface RoleTemplatePreset {
+  id: string;
+  name: string;
+  description: string;
+  permissions: readonly PermissionKey[];
+}
+
+export const ROLE_PRESETS: readonly RoleTemplatePreset[] = [
+  {
+    id: "reception",
+    name: "Recepción",
+    description:
+      "Atención al público, agenda, contactos, inbox, chat interno y Gest AI acotado.",
+    permissions: [
+      "dashboard:read",
+      "properties:read",
+      "contacts:read",
+      "contacts:write",
+      "calendar:read",
+      "calendar:write",
+      "chat:read",
+      "chat:write",
+      "ai:use",
+    ],
+  },
+  {
+    id: "sales",
+    name: "Asesor Comercial",
+    description:
+      "Propiedades, contactos, embudo comercial, inbox, agenda y Gest AI.",
+    permissions: [
+      "dashboard:read",
+      "properties:read",
+      "properties:write",
+      "contacts:read",
+      "contacts:write",
+      "deals:read",
+      "deals:write",
+      "chat:read",
+      "chat:write",
+      "calendar:read",
+      "calendar:write",
+      "ai:use",
+    ],
+  },
+  {
+    id: "admin",
+    name: "Administración y Alquileres",
+    description:
+      "Contratos de alquiler, cobros, liquidaciones, facturación y mantenimiento.",
+    permissions: [
+      "dashboard:read",
+      "properties:read",
+      "contacts:read",
+      "contacts:write",
+      "leases:read",
+      "leases:write",
+      "billing:read",
+      "billing:write",
+      "maintenance:read",
+      "maintenance:write",
+      "calendar:read",
+      "calendar:write",
+      "ai:use",
+      "logs:read",
+    ],
+  },
+  {
+    id: "maintenance",
+    name: "Mantenimiento",
+    description:
+      "Órdenes de trabajo, visitas técnicas en calendario y chat interno.",
+    permissions: [
+      "dashboard:read",
+      "properties:read",
+      "maintenance:read",
+      "maintenance:write",
+      "calendar:read",
+      "calendar:write",
+    ],
+  },
+  {
+    id: "readonly",
+    name: "Solo Lectura",
+    description:
+      "Consulta de operación sin permisos de edición ni mutaciones.",
+    permissions: [
+      "dashboard:read",
+      "properties:read",
+      "contacts:read",
+      "deals:read",
+      "chat:read",
+      "leases:read",
+      "billing:read",
+      "maintenance:read",
+      "calendar:read",
+    ],
+  },
+];
+
 export const MEMBER_TYPE_LABELS: Record<MemberType, string> = {
   broker: "Broker / Dirección",
   admin: "Administración / Facturación",

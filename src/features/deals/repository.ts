@@ -47,7 +47,9 @@ export async function getPipelineWorkspaceData(params: {
         .order("created_at", { ascending: false }),
       supabase
         .from("organization_members")
-        .select("user_id, member_type, is_active, users(id, full_name, email)")
+        .select(
+          "user_id, member_type, is_active, users!organization_members_user_id_fkey(id, full_name, email)"
+        )
         .eq("organization_id", organizationId)
         .eq("is_active", true),
       supabase

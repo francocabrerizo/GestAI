@@ -13,7 +13,11 @@ import {
 } from "../repository";
 import { PropertiesClientView } from "./PropertiesClientView";
 
-export async function PropertiesWorkspace() {
+export async function PropertiesWorkspace({
+  initialPropertyId,
+}: {
+  initialPropertyId?: string;
+} = {}) {
   const auth = await getAuthContext();
 
   if (
@@ -61,6 +65,7 @@ export async function PropertiesWorkspace() {
       defaultCurrency={auth.organization.defaultCurrency}
       organizationName={auth.organization.name}
       organizationTimezone={auth.organization.timezone}
+      initialPropertyId={initialPropertyId}
     />
   );
 }

@@ -39,6 +39,7 @@ import {
 } from "@/shared/ui";
 import {
   CONTACT_CATEGORY_TAG_LABELS,
+  CONTACT_ROLE_BADGE_CLASSES,
   CONTACT_ROLE_LABELS,
   CONTACT_STATUS_LABELS,
   getContactInitials,
@@ -265,9 +266,15 @@ export function ContactDetailModal({
                 {CONTACT_STATUS_LABELS[contact.status]}
               </Badge>
               {contact.contactRoles.map((role) => (
-                <Badge key={role} variant="emerald">
+                <span
+                  key={role}
+                  className={cn(
+                    "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
+                    CONTACT_ROLE_BADGE_CLASSES[role]
+                  )}
+                >
                   {CONTACT_ROLE_LABELS[role]}
-                </Badge>
+                </span>
               ))}
               {contact.categoryTag !== "none" ? (
                 <Badge variant="neutral">
@@ -394,7 +401,41 @@ export function ContactDetailModal({
                             WhatsApp
                           </a>
                         ) : null}
+                        {canChatWrite ? (
+                          <Link
+                            href={
+                              contact.conversationId
+                                ? `/chat?conversationId=${contact.conversationId}`
+                                : `/chat?contactId=${contact.id}&startChat=1`
+                            }
+                            prefetch
+                            className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition-all hover:bg-emerald-500 active:scale-[0.96] dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300"
+                          >
+                            <MessageSquare className="h-3 w-3" />
+                            Chat en Gest
+                          </Link>
+                        ) : null}
                       </div>
+                    </div>
+                  ) : null}
+
+                  {!contact.phone && canChatWrite ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-[var(--text-secondary)]">
+                        Conversación en Gest
+                      </span>
+                      <Link
+                        href={
+                          contact.conversationId
+                            ? `/chat?conversationId=${contact.conversationId}`
+                            : `/chat?contactId=${contact.id}&startChat=1`
+                        }
+                        prefetch
+                        className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition-all hover:bg-emerald-500 active:scale-[0.96] dark:bg-emerald-400 dark:text-[#090A0A] dark:hover:bg-emerald-300"
+                      >
+                        <MessageSquare className="h-3 w-3" />
+                        Chat en Gest
+                      </Link>
                     </div>
                   ) : null}
 
@@ -958,13 +999,13 @@ export function ContactDetailModal({
                 href={
                   contact.conversationId
                     ? `/chat?conversationId=${contact.conversationId}`
-                    : `/chat?contactId=${contact.id}`
+                    : `/chat?contactId=${contact.id}&startChat=1`
                 }
                 prefetch
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 transition-all duration-150 hover:bg-emerald-500/18 active:scale-[0.98] dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
-                Enviar mensaje
+                Chat en Gest
               </Link>
             ) : null}
           </div>

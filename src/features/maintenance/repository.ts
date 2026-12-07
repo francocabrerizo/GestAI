@@ -23,43 +23,58 @@ export async function getMaintenanceWorkspaceData(params: {
   const { organizationId, defaultCurrency } = params;
   const supabase = await createServerSupabaseClient();
 
-  const [ordersRes, propertiesRes, contractsRes, contactsRes, membersRes, reviewsRes] =
-    await Promise.all([
-      supabase
-        .from("work_orders")
-        .select("*")
-        .eq("organization_id", organizationId)
-        .order("created_at", { ascending: false })
-        .limit(200),
-      supabase
-        .from("properties")
-        .select("id, title, code")
-        .eq("organization_id", organizationId)
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("contracts")
-        .select("id, property_id, status")
-        .eq("organization_id", organizationId)
-        .is("deleted_at", null)
-        .in("status", ["active", "expiring"]),
-      supabase
-        .from("contacts")
-        .select("id, full_name, phone")
-        .eq("organization_id", organizationId)
-        .is("deleted_at", null)
-        .order("full_name", { ascending: true }),
-      supabase
-        .from("organization_members")
-        .select("id, member_type, rating_avg, rating_count, users(full_name)")
-        .eq("organization_id", organizationId)
-        .eq("is_active", true),
-      supabase
-        .from("service_reviews")
-        .select("work_order_id, score, comment")
-        .eq("organization_id", organizationId)
-        .not("work_order_id", "is", null),
-    ]);
+  const [
+    ordersRes,
+    propertiesRes,
+    contractsRes,
+    contactsRes,
+    membersRes,
+    reviewsRes,
+    financialEntriesRes,
+  ] = await Promise.all([
+    supabase
+      .from("work_orders")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .order("created_at", { ascending: false })
+      .limit(250),
+    supabase
+      .from("properties")
+      .select("id, title, code, address_line, neighborhood")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("contracts")
+      .select("id, property_id, status")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .in("status", ["active", "expiring"]),
+    supabase
+      .from("contacts")
+      .select("id, full_name, phone")
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .order("full_name", { ascending: true }),
+    supabase
+      .from("organization_members")
+      .select(
+        "id, user_id, member_type, specialty, rating_avg, rating_count, users!organization_members_user_id_fkey(id, full_name, phone)"
+      )
+      .eq("organization_id", organizationId)
+      .eq("is_active", true),
+    supabase
+      .from("service_reviews")
+      .select("work_order_id, score, comment, responded_at")
+      .eq("organization_id", organizationId)
+      .not("work_order_id", "is", null),
+    supabase
+      .from("financial_entries")
+      .select("id, work_order_id, status")
+      .eq("organization_id", organizationId)
+      .not("work_order_id", "is", null)
+      .neq("status", "canceled"),
+  ]);
 
   if (ordersRes.error) {
     throw new Error(
@@ -70,19 +85,38 @@ export async function getMaintenanceWorkspaceData(params: {
   const propMap = new Map(
     (propertiesRes.data ?? []).map((p) => [
       p.id,
-      p.code ? `[${p.code}] ${p.title}` : p.title,
+      {
+        label: p.code ? `[${p.code}] ${p.title}` : p.title,
+        address: p.address_line,
+        neighborhood: p.neighborhood,
+      },
     ])
   );
   const contactMap = new Map(
-    (contactsRes.data ?? []).map((c) => [c.id, c.full_name])
+    (contactsRes.data ?? []).map((c) => [
+      c.id,
+      { name: c.full_name, phone: c.phone },
+    ])
   );
 
-  const memberMap = new Map<string, { label: string; rating: string }>();
+  const memberMap = new Map<
+    string,
+    {
+      label: string;
+      rating: string;
+      userId: string;
+      phone: string | null;
+      specialty: string | null;
+    }
+  >();
   for (const m of membersRes.data ?? []) {
     const u = Array.isArray(m.users) ? m.users[0] : m.users;
     const name = u?.full_name ?? "Miembro";
     memberMap.set(m.id, {
       label: name,
+      userId: m.user_id,
+      phone: u?.phone ?? null,
+      specialty: m.specialty ?? null,
       rating:
         m.rating_count > 0 && m.rating_avg !== null
           ? `${Number(m.rating_avg).toFixed(1)}/10 (${m.rating_count})`
@@ -92,19 +126,39 @@ export async function getMaintenanceWorkspaceData(params: {
 
   const reviewByWorkOrder = new Map<
     string,
-    { score: number; comment: string | null }
+    { score: number; comment: string | null; respondedAt: string | null }
   >();
   for (const rev of reviewsRes.data ?? []) {
     if (rev.work_order_id) {
       reviewByWorkOrder.set(rev.work_order_id, {
         score: rev.score,
         comment: rev.comment,
+        respondedAt: rev.responded_at,
+      });
+    }
+  }
+
+  const entryByWorkOrder = new Map<string, { id: string; status: string }>();
+  for (const entry of financialEntriesRes.data ?? []) {
+    if (entry.work_order_id && !entryByWorkOrder.has(entry.work_order_id)) {
+      entryByWorkOrder.set(entry.work_order_id, {
+        id: entry.id,
+        status: entry.status,
       });
     }
   }
 
   const workOrders: WorkOrderViewItem[] = (ordersRes.data ?? []).map((row) => {
     const review = reviewByWorkOrder.get(row.id);
+    const prop = propMap.get(row.property_id);
+    const reporter = row.reported_by_contact_id
+      ? contactMap.get(row.reported_by_contact_id)
+      : undefined;
+    const assigned = row.assigned_member_id
+      ? memberMap.get(row.assigned_member_id)
+      : undefined;
+    const linkedEntry = entryByWorkOrder.get(row.id);
+
     return {
       id: row.id,
       title: row.title,
@@ -120,18 +174,24 @@ export async function getMaintenanceWorkspaceData(params: {
       currency: normalizeCurrency(row.currency),
       chargedTo: row.charged_to as WorkOrderChargedTo,
       propertyId: row.property_id,
-      propertyTitle: propMap.get(row.property_id) ?? "Propiedad",
+      propertyTitle: prop?.label ?? "Propiedad",
+      propertyAddress: prop?.address ?? null,
+      propertyNeighborhood: prop?.neighborhood ?? null,
       contractId: row.contract_id,
       reportedByContactId: row.reported_by_contact_id,
-      reportedByName: row.reported_by_contact_id
-        ? contactMap.get(row.reported_by_contact_id) ?? null
-        : null,
+      reportedByName: reporter?.name ?? null,
+      reportedByPhone: reporter?.phone ?? null,
       assignedMemberId: row.assigned_member_id,
-      assignedMemberName: row.assigned_member_id
-        ? memberMap.get(row.assigned_member_id)?.label ?? null
-        : null,
+      assignedMemberUserId: assigned?.userId ?? null,
+      assignedMemberName: assigned?.label ?? null,
+      assignedMemberPhone: assigned?.phone ?? null,
+      assignedMemberSpecialty: assigned?.specialty ?? null,
+      settledInEntryId: row.settled_in_entry_id ?? null,
+      financialEntryId: linkedEntry?.id ?? null,
+      financialEntryStatus: linkedEntry?.status ?? null,
       reviewScore: review?.score ?? null,
       reviewComment: review?.comment ?? null,
+      reviewRespondedAt: review?.respondedAt ?? null,
       createdAt: row.created_at,
     };
   });
@@ -141,10 +201,11 @@ export async function getMaintenanceWorkspaceData(params: {
     properties: (propertiesRes.data ?? []).map((p) => ({
       id: p.id,
       label: p.code ? `[${p.code}] ${p.title}` : p.title,
+      secondary: p.address_line,
     })),
     contracts: (contractsRes.data ?? []).map((c) => ({
       id: c.id,
-      label: `Contrato — ${propMap.get(c.property_id) ?? c.property_id.slice(0, 8)}`,
+      label: `Contrato — ${propMap.get(c.property_id)?.label ?? c.property_id.slice(0, 8)}`,
     })),
     contacts: (contactsRes.data ?? []).map((c) => ({
       id: c.id,
@@ -154,7 +215,9 @@ export async function getMaintenanceWorkspaceData(params: {
     members: Array.from(memberMap.entries()).map(([id, m]) => ({
       id,
       label: m.label,
-      secondary: m.rating,
+      secondary: m.specialty ? `${m.specialty} · ${m.rating}` : m.rating,
+      userId: m.userId,
+      phone: m.phone,
     })),
     defaultCurrency,
     canWrite: params.canWrite,
@@ -251,8 +314,10 @@ export async function updateWorkOrderStatusRecord(params: {
   actorUserId: string;
   workOrderId: string;
   status: WorkOrderStatus;
+  estimatedCost?: number;
   actualCost?: number;
   assignedMemberId?: string;
+  chargedTo?: WorkOrderChargedTo;
   timezone: string;
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
@@ -264,11 +329,17 @@ export async function updateWorkOrderStatusRecord(params: {
       ...(params.status === "completed"
         ? { completed_at: new Date().toISOString() }
         : {}),
+      ...(params.estimatedCost !== undefined
+        ? { estimated_cost: params.estimatedCost }
+        : {}),
       ...(params.actualCost !== undefined
         ? { actual_cost: params.actualCost }
         : {}),
       ...(params.assignedMemberId !== undefined
         ? { assigned_member_id: params.assignedMemberId }
+        : {}),
+      ...(params.chargedTo !== undefined
+        ? { charged_to: params.chargedTo }
         : {}),
     })
     .eq("id", params.workOrderId)
