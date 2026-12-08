@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  isValidIsoCalendarDate,
+  isValidIsoYearMonth,
+} from "@/shared/db/tenant-guards";
+import { MAX_MONEY_AMOUNT, parseLocalizedMoneyInput } from "@/shared/lib/money";
 
 export const CONTRACT_STATUSES = [
   "draft",
@@ -25,13 +30,29 @@ const optionalUuid = z
 const positiveNumber = z
   .union([z.number(), z.string()])
   .transform((val) => {
+    if (typeof val === "number") {
+      return Number.isFinite(val) && val >= 0 && val <= MAX_MONEY_AMOUNT
+        ? val
+        : Number.NaN;
+    }
+    const parsed = parseLocalizedMoneyInput(val);
+    return parsed === null ? Number.NaN : parsed;
+  })
+  .refine(
+    (val) => !Number.isNaN(val) && val >= 0 && val <= MAX_MONEY_AMOUNT,
+    "Ingresa un monto válido entre 0 y 999.999.999.999,99."
+  );
+
+const percentageNumber = z
+  .union([z.number(), z.string()])
+  .transform((val) => {
     const num =
       typeof val === "number" ? val : Number(val.trim().replace(",", "."));
     return Number.isFinite(num) ? num : Number.NaN;
   })
   .refine(
-    (val) => !Number.isNaN(val) && val >= 0,
-    "Ingresa un número válido mayor o igual a 0."
+    (val) => !Number.isNaN(val) && val >= 0 && val <= 100,
+    "La comisión debe estar entre 0% y 100%."
   );
 
 const optionalPositiveNumber = z
@@ -39,14 +60,20 @@ const optionalPositiveNumber = z
   .optional()
   .transform((val) => {
     if (val === undefined || val === null) return undefined;
-    if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
+    if (typeof val === "number") {
+      return Number.isFinite(val) && val >= 0 && val <= MAX_MONEY_AMOUNT
+        ? val
+        : Number.NaN;
+    }
     const trimmed = val.trim();
     if (!trimmed) return undefined;
-    const num = Number(trimmed.replace(",", "."));
-    return Number.isFinite(num) ? num : Number.NaN;
+    const parsed = parseLocalizedMoneyInput(trimmed);
+    return parsed === null ? Number.NaN : parsed;
   })
   .refine(
-    (val) => val === undefined || (!Number.isNaN(val) && val >= 0),
+    (val) =>
+      val === undefined ||
+      (!Number.isNaN(val) && val >= 0 && val <= MAX_MONEY_AMOUNT),
     "Número inválido."
   );
 
@@ -59,18 +86,20 @@ export const createContractSchema = z
     startDate: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de inicio inválida."),
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de inicio inválida.")
+      .refine(isValidIsoCalendarDate, "La fecha de inicio no existe en el calendario."),
     endDate: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de vencimiento inválida."),
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de vencimiento inválida.")
+      .refine(
+        isValidIsoCalendarDate,
+        "La fecha de vencimiento no existe en el calendario."
+      ),
     monthlyRent: positiveNumber,
     currency: z.enum(["ARS", "USD"]).default("ARS"),
     securityDeposit: optionalPositiveNumber,
-    ownerCommissionPct: positiveNumber.refine(
-      (v) => v <= 100,
-      "La comisión no puede superar el 100%."
-    ),
+    ownerCommissionPct: percentageNumber,
     paymentDueDay: z.coerce.number().int().min(1).max(28).default(10),
     adjustmentIndex: z.enum(ADJUSTMENT_INDICES).default("ICL"),
     adjustmentFrequencyMonths: z.coerce
@@ -82,7 +111,10 @@ export const createContractSchema = z
     nextAdjustmentDate: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de próximo ajuste inválida.")
+      .refine(
+        (val) => val === "" || isValidIsoCalendarDate(val),
+        "Fecha de próximo ajuste inválida."
+      )
       .optional()
       .or(z.literal("")),
     notes: z.string().trim().max(800).optional().or(z.literal("")),
@@ -106,7 +138,10 @@ export const applyContractAdjustmentSchema = z.object({
   nextAdjustmentDate: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida.")
+    .refine(
+      (val) => val === "" || isValidIsoCalendarDate(val),
+      "Fecha inválida."
+    )
     .optional()
     .or(z.literal("")),
 });
@@ -116,9 +151,9 @@ export const generateOwnerSettlementSchema = z.object({
   periodMonth: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}$/, "Indica el período en formato AAAA-MM."),
+    .refine(isValidIsoYearMonth, "Indica el período en formato AAAA-MM válido."),
   rentAmount: positiveNumber,
-  commissionPct: positiveNumber.refine((v) => v <= 100),
+  commissionPct: percentageNumber,
   deductionsAmount: positiveNumber.default(0),
   deductionsNote: z.string().trim().max(300).optional().or(z.literal("")),
   sendViaWhatsApp: z.boolean().default(false),
@@ -130,7 +165,7 @@ export const recordRentPaymentSchema = z.object({
   periodMonth: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}$/, "Período inválido."),
+    .refine(isValidIsoYearMonth, "Período inválido."),
   amount: positiveNumber,
   paymentMethod: z.string().trim().max(80).optional().or(z.literal("")),
 });

@@ -1,5 +1,8 @@
 import type { Currency } from "@/shared/db/types";
 
+/** Límite máximo exacto de columnas `NUMERIC(14,2)` en PostgreSQL. */
+export const MAX_MONEY_AMOUNT = 999_999_999_999.99;
+
 /**
  * Parser robusto de montos en formato LATAM/Argentina y Estados Unidos,
  * además de atajos conversacionales de WhatsApp ("850 mil", "1,5 millones"):
@@ -18,7 +21,7 @@ export function parseLocalizedMoneyInput(
   if (raw === null || raw === undefined) return null;
 
   if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw < 0) return null;
+    if (!Number.isFinite(raw) || raw < 0 || raw > MAX_MONEY_AMOUNT) return null;
     return Math.round(raw * 100) / 100;
   }
 
@@ -117,7 +120,9 @@ export function parseLocalizedMoneyInput(
   }
 
   const parsed = Number(normalizedNumberStr) * multiplier;
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_MONEY_AMOUNT) {
+    return null;
+  }
   return Math.round(parsed * 100) / 100;
 }
 

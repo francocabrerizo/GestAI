@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import type {
   AiActionProposalRow,
   AuditLogRow,
@@ -259,6 +260,26 @@ export async function approveAndExecuteAiProposal(params: {
   }
 
   const reviewedAt = new Date().toISOString();
+
+  // Claim atómico `pending -> approved` antes de ejecutar efectos secundarios
+  // (previene doble ejecución por doble clic o peticiones concurrentes).
+  const { data: claimedProposal, error: claimError } = await supabase
+    .from("ai_action_proposals")
+    .update({
+      status: "approved",
+      reviewed_by: params.userId,
+      reviewed_at: reviewedAt,
+    })
+    .eq("id", existing.id)
+    .eq("organization_id", params.organizationId)
+    .eq("status", "pending")
+    .select("id")
+    .maybeSingle();
+
+  if (claimError || !claimedProposal) {
+    throw new Error("Esta propuesta ya fue aprobada o procesada anteriormente.");
+  }
+
   const basePayload =
     existing.payload &&
     typeof existing.payload === "object" &&
@@ -280,6 +301,7 @@ export async function approveAndExecuteAiProposal(params: {
       })
       .eq("id", existing.id)
       .eq("organization_id", params.organizationId)
+      .eq("status", "approved")
       .select("*")
       .single();
 
@@ -321,6 +343,20 @@ export async function approveAndExecuteAiProposal(params: {
 
   // 1. create_calendar_event (+ cronograma si cae hoy + avanzar deal si aplica)
   if (parsedPayload.kind === "create_calendar_event") {
+    try {
+      await assertOrganizationReferences(supabase, params.organizationId, {
+        propertyId: parsedPayload.property_id ?? null,
+        contactIds: [parsedPayload.contact_id ?? null],
+        dealId: parsedPayload.deal_id ?? null,
+      });
+    } catch (refError) {
+      await markFailed(
+        refError instanceof Error
+          ? refError.message
+          : "Referencia inválida para la organización."
+      );
+    }
+
     const { data: createdEvent, error } = await supabase
       .from("calendar_events")
       .insert({
@@ -556,7 +592,7 @@ export async function approveAndExecuteAiProposal(params: {
   }
 
   // 6. enable_human_takeover
-  const { error: takeoverErr } = await supabase
+  const { data: updatedConv, error: takeoverErr } = await supabase
     .from("conversations")
     .update({
       ai_mode: "human_takeover",
@@ -564,11 +600,15 @@ export async function approveAndExecuteAiProposal(params: {
       takeover_at: reviewedAt,
     })
     .eq("id", parsedPayload.conversation_id)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
-  if (takeoverErr) {
+  if (takeoverErr || !updatedConv) {
     await markFailed(
-      `No se pudo activar Human Takeover: ${takeoverErr.message}`
+      takeoverErr
+        ? `No se pudo activar Human Takeover: ${takeoverErr.message}`
+        : "No se encontró la conversación solicitada en tu organización."
     );
   }
 

@@ -6,6 +6,7 @@ import {
 import { recordAuditLog } from "@/shared/audit";
 import { maybeAutoReplyInboundConversation } from "@/shared/ai/inbound-responder";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
+import { escapeSqlLikePattern } from "@/shared/db/tenant-guards";
 import type { NonNullJson } from "@/shared/db/types";
 import { fetchSafeRemoteBinary } from "@/shared/lib/safe-remote-fetch";
 import { sendOrganizationWebPush } from "@/shared/notifications/push";
@@ -467,16 +468,46 @@ export async function ingestWebhookDeliveryReceipt(
   const webhookEventId = webhookRow.id;
 
   try {
-    let organizationId: string | null = null;
-    if (receipt.externalAccountId) {
-      const { data: connection } = await admin
-        .from("channel_connections")
-        .select("organization_id")
-        .eq("provider", receipt.provider)
-        .eq("external_account_id", receipt.externalAccountId)
-        .maybeSingle();
-      organizationId = connection?.organization_id ?? null;
+    if (!receipt.externalAccountId) {
+      await admin
+        .from("webhook_events")
+        .update({
+          processing_status: "ignored",
+          error_message:
+            "Recibo de estado sin account_id; se ignora para preservar aislamiento multi-tenant.",
+          processed_at: new Date().toISOString(),
+        })
+        .eq("id", webhookEventId);
+      return { ok: true, ignored: true, reason: "Recibo sin account_id." };
     }
+
+    const { data: connection } = await admin
+      .from("channel_connections")
+      .select("organization_id, status")
+      .eq("provider", receipt.provider)
+      .eq("external_account_id", receipt.externalAccountId)
+      .maybeSingle();
+
+    if (!connection || connection.status !== "active") {
+      await admin
+        .from("webhook_events")
+        .update({
+          organization_id: connection?.organization_id ?? null,
+          processing_status: "ignored",
+          error_message: connection
+            ? `Conexión de canal en estado "${connection.status}".`
+            : `No existe channel_connection activa para ${receipt.provider}:${receipt.externalAccountId}.`,
+          processed_at: new Date().toISOString(),
+        })
+        .eq("id", webhookEventId);
+      return {
+        ok: true,
+        ignored: true,
+        reason: "No existe conexión activa para esta cuenta externa.",
+      };
+    }
+
+    const organizationId = connection.organization_id;
 
     if (!receipt.externalMessageId) {
       await admin
@@ -491,17 +522,13 @@ export async function ingestWebhookDeliveryReceipt(
       return { ok: true, ignored: true, reason: "Recibo sin message_id." };
     }
 
-    let msgQuery = admin
+    const { data: existingMsg } = await admin
       .from("messages")
       .select("id, organization_id, delivery_status")
+      .eq("organization_id", organizationId)
       .eq("external_message_id", receipt.externalMessageId)
-      .limit(1);
-
-    if (organizationId) {
-      msgQuery = msgQuery.eq("organization_id", organizationId);
-    }
-
-    const { data: existingMsg } = await msgQuery.maybeSingle();
+      .limit(1)
+      .maybeSingle();
 
     if (!existingMsg) {
       await admin
@@ -654,7 +681,7 @@ export async function ingestInboundWebhookMessage(
             .from("properties")
             .select("id, assigned_agent_id")
             .eq("organization_id", organizationId)
-            .ilike("code", needle)
+            .ilike("code", escapeSqlLikePattern(needle))
             .is("deleted_at", null)
             .maybeSingle();
 

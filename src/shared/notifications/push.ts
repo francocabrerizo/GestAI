@@ -1,5 +1,6 @@
 import { sendNotification, setVapidDetails } from "web-push";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
+import { assertSafePublicHttpsUrl } from "@/shared/lib/safe-remote-fetch";
 
 export interface PushNotificationPayload {
   title: string;
@@ -84,6 +85,19 @@ export async function sendOrganizationWebPush(params: {
 
   await Promise.all(
     subscriptions.map(async (sub) => {
+      try {
+        await assertSafePublicHttpsUrl(sub.endpoint);
+      } catch {
+        failed += 1;
+        await admin
+          .from("push_subscriptions")
+          .update({ is_active: false })
+          .eq("id", sub.id)
+          .eq("organization_id", params.organizationId);
+        deactivated += 1;
+        return;
+      }
+
       try {
         await sendNotification(
           {

@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import type {
   CalendarEventRow,
   CalendarEventStatus,
@@ -413,6 +414,13 @@ export async function createCalendarEventRecord(params: {
   );
   const effectiveAssignee = params.assignedTo ?? params.actorUserId;
 
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    assignedUserId: effectiveAssignee,
+    propertyId: params.propertyId ?? null,
+    contactIds: [params.contactId ?? null],
+    dealId: params.dealId ?? null,
+  });
+
   const { data, error } = await supabase
     .from("calendar_events")
     .insert({
@@ -554,6 +562,13 @@ export async function updateCalendarEventRecord(params: {
     params.endTime,
     params.timezone
   );
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    assignedUserId: params.assignedTo ?? null,
+    propertyId: params.propertyId ?? null,
+    contactIds: [params.contactId ?? null],
+    dealId: params.dealId ?? null,
+  });
 
   const { data, error } = await supabase
     .from("calendar_events")
@@ -713,7 +728,7 @@ export async function sendCalendarEventReminderRecord(params: {
       .select("external_account_id")
       .eq("organization_id", params.organizationId)
       .eq("channel", "whatsapp")
-      .eq("status", "connected")
+      .eq("status", "active")
       .limit(1)
       .maybeSingle(),
   ]);

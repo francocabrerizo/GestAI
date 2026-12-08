@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
 import {
   addMonthsToIsoDate,
@@ -11,7 +12,7 @@ import {
 import { formatMoney } from "@/shared/lib/format";
 import { dispatchOutboundWhatsAppReminder } from "@/shared/messaging/reminder-dispatcher";
 import { isZernioConfigured } from "@/shared/messaging/zernio";
-import { getSignedAssetUrl, uploadAsset } from "@/shared/storage";
+import { deleteAsset, getSignedAssetUrl, uploadAsset } from "@/shared/storage";
 import {
   calculateAdjustedRent,
   calculateOwnerSettlement,
@@ -104,9 +105,17 @@ export async function getLeasesWorkspaceData(params: {
       .limit(200),
   ]);
 
-  if (contractsRes.error) {
+  const firstError =
+    contractsRes.error ??
+    propertiesRes.error ??
+    contactsRes.error ??
+    currentMonthRentRes.error ??
+    settlementsRes.error ??
+    workOrdersRes.error ??
+    surveysRes.error;
+  if (firstError) {
     throw new Error(
-      `Error al consultar contratos de alquiler: ${contractsRes.error.message}`
+      `Error al consultar datos de alquileres: ${firstError.message}`
     );
   }
 
@@ -287,6 +296,11 @@ export async function createContractRecord(params: {
   notes?: string;
 }): Promise<string> {
   const supabase = await createServerSupabaseClient();
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    propertyId: params.propertyId,
+    contactIds: [params.tenantContactId, params.ownerContactId ?? null],
+  });
 
   const effectiveNextAdjustment =
     params.nextAdjustmentDate ||
@@ -597,17 +611,20 @@ export async function generateOwnerSettlementRecord(params: {
         .from("properties")
         .select("title, code, address_line")
         .eq("id", contract.property_id)
+        .eq("organization_id", params.organizationId)
         .maybeSingle(),
       supabase
         .from("contacts")
         .select("full_name")
         .eq("id", contract.tenant_contact_id)
+        .eq("organization_id", params.organizationId)
         .maybeSingle(),
       contract.owner_contact_id
         ? supabase
             .from("contacts")
             .select("full_name, phone, whatsapp_id")
             .eq("id", contract.owner_contact_id)
+            .eq("organization_id", params.organizationId)
             .maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
@@ -658,6 +675,7 @@ export async function generateOwnerSettlementRecord(params: {
   const pdfSignedUrl = await getSignedAssetUrl(uploaded.storagePath, {
     expiresInSeconds: 60 * 60 * 24, // 24h para descarga / envío al propietario
     downloadFileName: `liquidacion-${params.periodMonth}.pdf`,
+    organizationId: params.organizationId,
   });
 
   let whatsappSent = false;
@@ -737,8 +755,11 @@ export async function generateOwnerSettlementRecord(params: {
     .single();
 
   if (entryErr || !entry) {
+    await deleteAsset(uploaded.storagePath, {
+      organizationId: params.organizationId,
+    }).catch(() => undefined);
     throw new Error(
-      `PDF generado pero falló el registro en Facturación: ${entryErr?.message}`
+      `No se pudo registrar la liquidación en Facturación: ${entryErr?.message ?? "error"}`
     );
   }
 
@@ -892,5 +913,6 @@ export async function getSettlementPdfSignedUrl(params: {
   return getSignedAssetUrl(data.settlement_pdf_storage_path, {
     expiresInSeconds: 60 * 15,
     downloadFileName: `liquidacion-${periodSlug}.pdf`,
+    organizationId: params.organizationId,
   });
 }

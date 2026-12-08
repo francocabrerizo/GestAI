@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import {
   normalizeCurrency,
   type Currency,
@@ -131,6 +132,17 @@ export async function getDashboardMetrics(
       .eq("period_month", currentPeriodDate),
   ]);
 
+  if (contractsRes.error) {
+    throw new Error(
+      `Error al consultar contratos vigentes: ${contractsRes.error.message}`
+    );
+  }
+  if (rentEntriesRes.error) {
+    throw new Error(
+      `Error al consultar cobros del mes: ${rentEntriesRes.error.message}`
+    );
+  }
+
   const preferredCurrency: Currency = orgRes.data?.default_currency
     ? normalizeCurrency(orgRes.data.default_currency)
     : fallbackCurrency;
@@ -139,16 +151,18 @@ export async function getDashboardMetrics(
   const paidEntries = rentEntriesRes.data ?? [];
 
   const rentedPropertyIds = new Set<string>();
-  const expectedByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
+  const expectedCentsByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
 
   for (const contract of activeContracts) {
     rentedPropertyIds.add(contract.property_id);
     const cur = normalizeCurrency(contract.currency);
-    expectedByCurrency[cur] += Number(contract.monthly_rent ?? 0);
+    expectedCentsByCurrency[cur] += Math.round(
+      Number(contract.monthly_rent ?? 0) * 100
+    );
   }
 
   const paidPropertyIds = new Set<string>();
-  const collectedByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
+  const collectedCentsByCurrency: Record<Currency, number> = { USD: 0, ARS: 0 };
 
   for (const entry of paidEntries) {
     if (entry.property_id && rentedPropertyIds.has(entry.property_id)) {
@@ -158,27 +172,26 @@ export async function getDashboardMetrics(
       if (matched) paidPropertyIds.add(matched.property_id);
     }
     const cur = normalizeCurrency(entry.currency);
-    collectedByCurrency[cur] += Number(entry.amount ?? 0);
+    collectedCentsByCurrency[cur] += Math.round(Number(entry.amount ?? 0) * 100);
   }
 
   const otherCurrency: Currency = preferredCurrency === "USD" ? "ARS" : "USD";
   const primaryCurrency: Currency =
-    expectedByCurrency[preferredCurrency] === 0 &&
-    collectedByCurrency[preferredCurrency] === 0 &&
-    (expectedByCurrency[otherCurrency] > 0 ||
-      collectedByCurrency[otherCurrency] > 0)
+    expectedCentsByCurrency[preferredCurrency] === 0 &&
+    collectedCentsByCurrency[preferredCurrency] === 0 &&
+    (expectedCentsByCurrency[otherCurrency] > 0 ||
+      collectedCentsByCurrency[otherCurrency] > 0)
       ? otherCurrency
       : preferredCurrency;
 
   const secondaryCurrencyCandidate: Currency =
     primaryCurrency === "USD" ? "ARS" : "USD";
   const hasSecondary =
-    expectedByCurrency[secondaryCurrencyCandidate] > 0 ||
-    collectedByCurrency[secondaryCurrencyCandidate] > 0;
+    expectedCentsByCurrency[secondaryCurrencyCandidate] > 0 ||
+    collectedCentsByCurrency[secondaryCurrencyCandidate] > 0;
 
-  const collectedAmount = Math.round(collectedByCurrency[primaryCurrency] * 100) / 100;
-  const expectedMonthlyAmount =
-    Math.round(expectedByCurrency[primaryCurrency] * 100) / 100;
+  const collectedAmount = collectedCentsByCurrency[primaryCurrency] / 100;
+  const expectedMonthlyAmount = expectedCentsByCurrency[primaryCurrency] / 100;
 
   return {
     rentedPropertiesCount: rentedPropertyIds.size,
@@ -194,11 +207,9 @@ export async function getDashboardMetrics(
       ? {
           secondaryCurrency: secondaryCurrencyCandidate,
           secondaryCollectedAmount:
-            Math.round(collectedByCurrency[secondaryCurrencyCandidate] * 100) /
-            100,
+            collectedCentsByCurrency[secondaryCurrencyCandidate] / 100,
           secondaryExpectedAmount:
-            Math.round(expectedByCurrency[secondaryCurrencyCandidate] * 100) /
-            100,
+            expectedCentsByCurrency[secondaryCurrencyCandidate] / 100,
         }
       : {}),
     periodMonthLabel: currentMonthIso,
@@ -236,6 +247,13 @@ export async function createPendingTask(params: {
   dealId?: string;
 }): Promise<TaskRow> {
   const supabase = await createServerSupabaseClient();
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    assignedUserId: params.assignedTo ?? params.userId,
+    propertyId: params.propertyId ?? null,
+    contactIds: [params.contactId ?? null],
+    dealId: params.dealId ?? null,
+  });
 
   const { data, error } = await supabase
     .from("tasks")
@@ -361,6 +379,20 @@ export async function createBrokerDailyScheduleItem(params: {
   relatedEntityId?: string;
 }): Promise<DailyScheduleItemRow> {
   const supabase = await createServerSupabaseClient();
+
+  if (params.relatedEntityId && params.relatedEntityType) {
+    const entityType = params.relatedEntityType;
+    const entityId = params.relatedEntityId;
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      propertyId: entityType === "property" ? entityId : null,
+      contactIds: entityType === "contact" ? [entityId] : undefined,
+      dealId: entityType === "deal" ? entityId : null,
+      contractId: entityType === "contract" ? entityId : null,
+      workOrderId: entityType === "work_order" ? entityId : null,
+      conversationId: entityType === "conversation" ? entityId : null,
+      calendarEventId: entityType === "calendar_event" ? entityId : null,
+    });
+  }
 
   const { data, error } = await supabase
     .from("daily_schedule_items")

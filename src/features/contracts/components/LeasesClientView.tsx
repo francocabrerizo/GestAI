@@ -25,6 +25,7 @@ import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { addMonthsToIsoDate } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { sanitizeExternalHttpUrl } from "@/shared/lib/safe-links";
 import { normalizeSearchText } from "@/shared/lib/search";
 import {
   Badge,
@@ -299,14 +300,15 @@ export function LeasesClientView({
     setOpeningPdfId(entryId);
     try {
       const res = await getSettlementPdfUrlAction(entryId);
-      if (!res.ok || !res.data?.url) {
+      const safeUrl = sanitizeExternalHttpUrl(res.data?.url);
+      if (!res.ok || !safeUrl) {
         toast.error(
           "No se pudo abrir el PDF",
           res.error ?? "Intenta nuevamente."
         );
         return;
       }
-      window.open(res.data.url, "_blank", "noopener,noreferrer");
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     } catch {
       toast.error("No se pudo abrir el PDF de liquidación.");
     } finally {
@@ -519,12 +521,12 @@ export function LeasesClientView({
       />
 
       {/* Acceso inmediato al último PDF recién emitido */}
-      {lastPdfUrl ? (
+      {sanitizeExternalHttpUrl(lastPdfUrl) ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
           <span>Liquidación PDF lista para descargar o compartir.</span>
           <div className="flex items-center gap-2">
             <a
-              href={lastPdfUrl}
+              href={sanitizeExternalHttpUrl(lastPdfUrl)!}
               target="_blank"
               rel="noreferrer"
               className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-500 dark:bg-emerald-400 dark:text-[#090A0A]"

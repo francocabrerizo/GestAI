@@ -9,7 +9,9 @@ import {
   type PermissionSubject,
 } from "@/shared/auth/permissions";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import type { AiActionProposalRow, NonNullJson } from "@/shared/db/types";
+import { MAX_MONEY_AMOUNT } from "@/shared/lib/money";
 import {
   DEFAULT_TIMEZONE,
   getOrgDateParts,
@@ -422,19 +424,54 @@ export function buildGestAiTools(params: {
           };
         }
 
+        const startDate = new Date(input.startAtIso);
+        const endDate = new Date(input.endAtIso);
+        if (
+          Number.isNaN(startDate.getTime()) ||
+          Number.isNaN(endDate.getTime()) ||
+          endDate.getTime() <= startDate.getTime()
+        ) {
+          return {
+            allowed: true,
+            status: "invalid_input",
+            message:
+              "Las fechas/horas del evento son inválidas o la hora de fin no es posterior al inicio.",
+          };
+        }
+
+        const startAtIso = startDate.toISOString();
+        const endAtIso = endDate.toISOString();
+
         const supabase = await getClient();
+        try {
+          await assertOrganizationReferences(supabase, params.organizationId, {
+            dealId: input.dealId ?? null,
+            propertyId: input.propertyId ?? null,
+            contactIds: [input.contactId ?? null],
+          });
+        } catch (err) {
+          return {
+            allowed: true,
+            status: "invalid_input",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Alguna referencia vinculada no pertenece a tu organización.",
+          };
+        }
+
         const { data: conflictRows } = await supabase
           .from("calendar_events")
           .select("id, title, start_at, end_at")
           .eq("organization_id", params.organizationId)
           .in("status", ["scheduled", "confirmed"])
-          .lt("start_at", input.endAtIso)
-          .gt("end_at", input.startAtIso);
+          .lt("start_at", endAtIso)
+          .gt("end_at", startAtIso);
 
         const conflicts = mapCalendarRowsToConflicts(conflictRows ?? []);
         const reasoning = buildCalendarProposalReasoning({
-          startAtIso: input.startAtIso,
-          endAtIso: input.endAtIso,
+          startAtIso,
+          endAtIso,
           conflicts,
           pathname: params.pathname,
           timezone: params.timezone,
@@ -452,8 +489,8 @@ export function buildGestAiTools(params: {
             title: input.title,
             description: input.description,
             event_type: input.eventType,
-            start_at: input.startAtIso,
-            end_at: input.endAtIso,
+            start_at: startAtIso,
+            end_at: endAtIso,
             reminder_24h_enabled: true,
             deal_id: input.dealId ?? null,
             property_id: input.propertyId ?? null,
@@ -565,7 +602,7 @@ export function buildGestAiTools(params: {
         recordType: z.enum(["property", "contact"]),
         titleOrName: z.string().min(2),
         operationType: z.enum(["sale", "rent"]).optional().default("sale"),
-        price: z.number().nonnegative().optional(),
+        price: z.number().finite().nonnegative().max(MAX_MONEY_AMOUNT).optional(),
         currency: z.enum(["USD", "ARS"]).optional().default("USD"),
         neighborhood: z.string().optional(),
         phone: z.string().optional(),
@@ -667,6 +704,22 @@ export function buildGestAiTools(params: {
             status: "denied",
             message:
               "Acceso denegado: tu rol no cuenta con permiso de escritura en el Inbox Multicanal.",
+          };
+        }
+
+        const supabase = await getClient();
+        try {
+          await assertOrganizationReferences(supabase, params.organizationId, {
+            conversationId,
+          });
+        } catch (err) {
+          return {
+            allowed: true,
+            status: "invalid_input",
+            message:
+              err instanceof Error
+                ? err.message
+                : "La conversación seleccionada no pertenece a tu organización.",
           };
         }
 

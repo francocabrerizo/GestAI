@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import { normalizeCurrency } from "@/shared/db/types";
 import {
   getOrgTodayIsoDate,
@@ -127,11 +128,13 @@ export async function getChatWorkspaceData(params: {
       )
       .eq("organization_id", params.organizationId)
       .eq("is_active", true),
-    supabase
-      .from("channel_connections")
-      .select("*")
-      .eq("organization_id", params.organizationId)
-      .order("created_at", { ascending: false }),
+    params.canManageChannels
+      ? supabase
+          .from("channel_connections")
+          .select("*")
+          .eq("organization_id", params.organizationId)
+          .order("created_at", { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   if (conversationsRes.error) {
@@ -285,6 +288,11 @@ export async function createConversationRecord(params: {
   if (contactErr || !contact) {
     throw new Error("Contacto no encontrado en la organización.");
   }
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    propertyId: params.propertyId ?? null,
+    dealId: params.dealId ?? null,
+  });
 
   const provider: "zernio" | "generic" =
     params.channel === "whatsapp" ||
@@ -590,6 +598,7 @@ export async function getChatLiveInboxSnapshot(params: {
   const [
     conversationsRes,
     activeMessages,
+    recentDirectionsRes,
     contactsRes,
     propertiesRes,
     membersRes,
@@ -608,6 +617,12 @@ export async function getChatLiveInboxSnapshot(params: {
           limit: THREAD_MESSAGES_LIMIT,
         })
       : Promise.resolve(null),
+    supabase
+      .from("messages")
+      .select("conversation_id, direction, created_at")
+      .eq("organization_id", params.organizationId)
+      .order("created_at", { ascending: false })
+      .limit(600),
     supabase
       .from("contacts")
       .select(
@@ -647,6 +662,19 @@ export async function getChatLiveInboxSnapshot(params: {
     if (u) agentMap.set(u.id, { fullName: u.full_name });
   }
 
+  const recentDirectionsByConv = new Map<
+    string,
+    Array<{ direction: "inbound" | "outbound"; createdAt: string }>
+  >();
+  for (const m of [...(recentDirectionsRes.data ?? [])].reverse()) {
+    const list = recentDirectionsByConv.get(m.conversation_id) ?? [];
+    list.push({
+      direction: m.direction === "inbound" ? "inbound" : "outbound",
+      createdAt: m.created_at,
+    });
+    recentDirectionsByConv.set(m.conversation_id, list);
+  }
+
   const conversations: ChatConversationItem[] = [];
   for (const row of conversationsRes.data ?? []) {
     const contact = contactMap.get(row.contact_id);
@@ -660,6 +688,10 @@ export async function getChatLiveInboxSnapshot(params: {
       params.activeConversationId && row.id === params.activeConversationId
         ? (activeMessages ?? [])
         : [];
+    const fifoSourceMessages =
+      threadMsgs.length > 0
+        ? threadMsgs
+        : (recentDirectionsByConv.get(row.id) ?? []);
     conversations.push({
       id: row.id,
       channel: normalizeChatChannel(row.channel),
@@ -672,7 +704,7 @@ export async function getChatLiveInboxSnapshot(params: {
         status: row.status,
         unreadCount: row.unread_count,
         lastMessageAt: row.last_message_at,
-        messages: threadMsgs,
+        messages: fifoSourceMessages,
       }),
       status: row.status,
       unreadCount: row.unread_count,
@@ -714,17 +746,22 @@ export async function updateConversationUrgencyRecord(params: {
   urgency: ChatUrgency;
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from("conversations")
     .update({
       ai_urgency: params.urgency,
       ai_urgency_reason: "Ajustado manualmente desde Inbox",
     })
     .eq("id", params.conversationId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(`No se pudo actualizar la urgencia: ${error.message}`);
+  }
+  if (!updated) {
+    throw new Error("Conversación no encontrada en tu organización.");
   }
 
   await recordAuditLog(
@@ -772,6 +809,7 @@ export async function getChatMessageMediaSignedUrl(params: {
 
   return getSignedAssetUrl(data.media_storage_path, {
     expiresInSeconds: 60 * 15,
+    organizationId: params.organizationId,
   });
 }
 
@@ -783,7 +821,7 @@ export async function toggleConversationAiModeRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from("conversations")
     .update({
       ai_mode: params.aiMode,
@@ -792,10 +830,15 @@ export async function toggleConversationAiModeRecord(params: {
         params.aiMode === "human_takeover" ? new Date().toISOString() : null,
     })
     .eq("id", params.conversationId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(`No se pudo cambiar el modo de IA: ${error.message}`);
+  }
+  if (!updated) {
+    throw new Error("Conversación no encontrada en tu organización.");
   }
 
   await recordAuditLog(
@@ -823,14 +866,25 @@ export async function assignConversationAgentRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
-  const { error } = await supabase
+  if (params.assignedTo) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      assignedUserId: params.assignedTo,
+    });
+  }
+
+  const { data: updated, error } = await supabase
     .from("conversations")
     .update({ assigned_to: params.assignedTo })
     .eq("id", params.conversationId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(`No se pudo asignar la conversación: ${error.message}`);
+  }
+  if (!updated) {
+    throw new Error("Conversación no encontrada en tu organización.");
   }
 
   await recordAuditLog(
@@ -874,6 +928,12 @@ export async function scheduleVisitFromConversationRecord(params: {
 
   const effectivePropertyId = params.propertyId ?? conv.property_id ?? null;
   const effectiveAssignee = conv.assigned_to ?? params.actorUserId;
+
+  if (params.propertyId) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      propertyId: params.propertyId,
+    });
+  }
   const startAt = localDateTimeToUtcIso(
     params.date,
     params.startTime,
@@ -1027,16 +1087,21 @@ export async function updateChannelConnectionStatusRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from("channel_connections")
     .update({ status: params.status })
     .eq("id", params.connectionId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(
       `No se pudo actualizar el estado de la conexión: ${error.message}`
     );
+  }
+  if (!updated) {
+    throw new Error("Conexión de canal no encontrada en tu organización.");
   }
 
   await recordAuditLog(

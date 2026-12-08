@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_MONEY_AMOUNT } from "@/shared/lib/money";
 
 export const propertyTypeEnum = z.enum([
   "apartment",
@@ -40,18 +41,26 @@ const propertyBaseSchema = z.object({
   city: z.string().trim().max(100).optional().or(z.literal("")),
   stateProvince: z.string().trim().max(100).optional().or(z.literal("")),
   country: z.enum(["AR", "US"]).default("AR"),
-  price: z.number().min(0, "El precio no puede ser negativo.").nullable().optional(),
+  price: z
+    .number()
+    .finite("El precio debe ser un número válido.")
+    .min(0, "El precio no puede ser negativo.")
+    .max(MAX_MONEY_AMOUNT, "El precio supera el límite permitido.")
+    .nullable()
+    .optional(),
   expensesAmount: z
     .number()
+    .finite("Las expensas deben ser un número válido.")
     .min(0, "Las expensas no pueden ser negativas.")
+    .max(MAX_MONEY_AMOUNT, "Las expensas superan el límite permitido.")
     .nullable()
     .optional(),
   currency: z.enum(["USD", "ARS"]).default("USD"),
   rooms: z.number().int().min(0).max(99).nullable().optional(),
   bedrooms: z.number().int().min(0).max(99).nullable().optional(),
   bathrooms: z.number().int().min(0).max(99).nullable().optional(),
-  totalArea: z.number().min(0).nullable().optional(),
-  coveredArea: z.number().min(0).nullable().optional(),
+  totalArea: z.number().finite().min(0).max(99_999_999).nullable().optional(),
+  coveredArea: z.number().finite().min(0).max(99_999_999).nullable().optional(),
   areaUnit: z.enum(["m2", "sqft"]).default("m2"),
 });
 

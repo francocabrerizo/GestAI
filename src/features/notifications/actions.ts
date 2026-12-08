@@ -4,6 +4,7 @@ import { z } from "zod";
 import { recordAuditLog } from "@/shared/audit";
 import { getAuthContext } from "@/shared/auth/session";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertSafePublicHttpsUrl } from "@/shared/lib/safe-remote-fetch";
 
 const savePushSubscriptionSchema = z.object({
   endpoint: z.string().url("Endpoint Web Push inválido."),
@@ -29,6 +30,15 @@ export async function savePushSubscriptionAction(input: {
     return {
       ok: false,
       error: parsed.error.issues[0]?.message ?? "Suscripción Web Push inválida.",
+    };
+  }
+
+  try {
+    await assertSafePublicHttpsUrl(parsed.data.endpoint);
+  } catch {
+    return {
+      ok: false,
+      error: "El endpoint Web Push debe ser una URL HTTPS pública válida.",
     };
   }
 

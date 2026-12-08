@@ -270,7 +270,11 @@ export async function createCustomOrganizationRole(params: {
   );
 
   if (permsError) {
-    await supabase.from("roles").delete().eq("id", role.id);
+    await supabase
+      .from("roles")
+      .delete()
+      .eq("id", role.id)
+      .eq("organization_id", params.organizationId);
     throw new Error(`No se pudieron asignar los permisos: ${permsError.message}`);
   }
 
@@ -380,11 +384,17 @@ export async function updateCustomOrganizationRole(params: {
     );
   }
 
-  const { count } = await supabase
+  const { count, error: countError } = await supabase
     .from("organization_members")
     .select("id", { count: "exact", head: true })
     .eq("organization_id", params.organizationId)
     .eq("role_id", params.roleId);
+
+  if (countError) {
+    throw new Error(
+      `No se pudo verificar si el rol tiene miembros asignados: ${countError.message}`
+    );
+  }
 
   await recordAuditLog(
     {
@@ -438,11 +448,17 @@ export async function deleteCustomOrganizationRole(params: {
     throw new Error("El rol propietario del sistema no se puede eliminar.");
   }
 
-  const { count } = await supabase
+  const { count, error: countError } = await supabase
     .from("organization_members")
     .select("id", { count: "exact", head: true })
     .eq("organization_id", params.organizationId)
     .eq("role_id", params.roleId);
+
+  if (countError) {
+    throw new Error(
+      `No se pudo verificar si el rol tiene miembros asignados: ${countError.message}`
+    );
+  }
 
   const assignedCount = count ?? 0;
   let reassignedCount = 0;
@@ -804,12 +820,18 @@ export async function updateOrganizationMember(params: {
   }
 
   if (currentRole?.is_system_owner && (!params.isActive || !targetRole.is_system_owner)) {
-    const { count: ownerCount } = await supabase
+    const { count: ownerCount, error: ownerCountError } = await supabase
       .from("organization_members")
       .select("id", { count: "exact", head: true })
       .eq("organization_id", params.organizationId)
       .eq("role_id", currentRole.id)
       .eq("is_active", true);
+
+    if (ownerCountError) {
+      throw new Error(
+        `No se pudo verificar la cantidad de propietarios activos: ${ownerCountError.message}`
+      );
+    }
 
     if ((ownerCount ?? 0) <= 1) {
       throw new Error(

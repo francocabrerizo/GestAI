@@ -78,10 +78,11 @@ async function handleRemindersCron(request: NextRequest) {
     .limit(100);
 
   if (error) {
+    console.error("[cron/reminders-24h] query error:", error);
     return NextResponse.json(
       {
         ok: false,
-        error: `Error al consultar eventos pendientes: ${error.message}`,
+        error: "Error al consultar eventos pendientes.",
       },
       { status: 500 }
     );
@@ -179,12 +180,24 @@ async function handleRemindersCron(request: NextRequest) {
     }
 
     // Marca idempotente con filtro explícito de organization_id
-    await admin
+    const { error: markSentError } = await admin
       .from("calendar_events")
       .update({ reminder_24h_sent_at: new Date().toISOString() })
       .eq("id", event.id)
       .eq("organization_id", event.organization_id)
       .is("reminder_24h_sent_at", null);
+
+    if (markSentError) {
+      console.error(
+        `[cron/reminders-24h] failed to mark reminder_24h_sent_at for event ${event.id}:`,
+        markSentError
+      );
+      errors.push({
+        eventId: event.id,
+        reason: "Recordatorio despachado pero falló la marca de estado.",
+      });
+      continue;
+    }
 
     await recordAuditLog(
       {

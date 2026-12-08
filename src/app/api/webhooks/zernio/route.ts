@@ -69,13 +69,11 @@ export async function POST(request: NextRequest) {
     const result = await ingestInboundWebhookMessage(normalized.event);
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
+    console.error("[webhook/zernio] unexpected error:", error);
     return NextResponse.json(
       {
         ok: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Error procesando webhook de Zernio.",
+        error: "Error interno procesando webhook de Zernio.",
       },
       { status: 500 }
     );

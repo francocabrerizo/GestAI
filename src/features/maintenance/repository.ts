@@ -1,5 +1,10 @@
 import { recordAuditLog } from "@/shared/audit";
+import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import {
+  assertOrganizationReferences,
+  isValidIsoCalendarDate,
+} from "@/shared/db/tenant-guards";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
 import {
   getOrgPeriodMonthDate,
@@ -244,18 +249,32 @@ export async function createWorkOrderRecord(params: {
 }): Promise<string> {
   const supabase = await createServerSupabaseClient();
 
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    propertyId: params.propertyId,
+    contractId: params.contractId ?? null,
+    contactIds: [params.reportedByContactId ?? null],
+    assignedMemberId: params.assignedMemberId ?? null,
+  });
+
   let scheduledForUtc: string | null = null;
   if (params.scheduledFor) {
     const trimmed = params.scheduledFor.trim();
     const localMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
     if (localMatch && !/[zZ]|[+-]\d{2}:\d{2}$/.test(trimmed)) {
+      if (!isValidIsoCalendarDate(localMatch[1])) {
+        throw new Error("La fecha programada no existe en el calendario.");
+      }
       scheduledForUtc = localDateTimeToUtcIso(
         localMatch[1],
         localMatch[2],
         params.timezone
       );
     } else {
-      scheduledForUtc = new Date(trimmed).toISOString();
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new Error("La fecha programada tiene un formato inválido.");
+      }
+      scheduledForUtc = parsed.toISOString();
     }
   }
 
@@ -322,6 +341,12 @@ export async function updateWorkOrderStatusRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
+  if (params.assignedMemberId) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      assignedMemberId: params.assignedMemberId,
+    });
+  }
+
   const { data: order, error: updateErr } = await supabase
     .from("work_orders")
     .update({
@@ -369,11 +394,13 @@ export async function updateWorkOrderStatusRecord(params: {
       .select("id")
       .eq("organization_id", params.organizationId)
       .eq("work_order_id", order.id)
+      .neq("status", "canceled")
+      .limit(1)
       .maybeSingle();
 
     if (!existingEntry) {
       const todayMonth = getOrgPeriodMonthDate(params.timezone);
-      await supabase.from("financial_entries").insert({
+      const { error: finErr } = await supabase.from("financial_entries").insert({
         organization_id: params.organizationId,
         work_order_id: order.id,
         property_id: order.property_id,
@@ -389,6 +416,12 @@ export async function updateWorkOrderStatusRecord(params: {
         description: `Mantenimiento (${order.charged_to}): ${order.title}`,
         created_by: params.actorUserId,
       });
+
+      if (finErr) {
+        throw new Error(
+          `Orden completada, pero falló la sincronización del gasto en Facturación: ${finErr.message}`
+        );
+      }
     }
   }
 
@@ -426,6 +459,12 @@ export async function createServiceReviewRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    workOrderId: params.workOrderId,
+    assignedMemberId: params.memberId,
+    contactIds: [params.contactId ?? null],
+  });
+
   const { data: review, error: insertErr } = await supabase
     .from("service_reviews")
     .insert({
@@ -456,7 +495,10 @@ export async function createServiceReviewRecord(params: {
   const sum = (allReviews ?? []).reduce((acc, row) => acc + Number(row.score), 0);
   const avg = Math.round((sum / Math.max(count, 1)) * 100) / 100;
 
-  await supabase
+  // `organization_members` restringe UPDATE por RLS a `team:manage`; actualizamos
+  // exclusivamente las métricas agregadas de reputación usando `service_role` acotado al tenant.
+  const admin = createAdminSupabaseClient();
+  const { error: ratingUpdateErr } = await admin
     .from("organization_members")
     .update({
       rating_avg: avg,
@@ -464,6 +506,12 @@ export async function createServiceReviewRecord(params: {
     })
     .eq("id", params.memberId)
     .eq("organization_id", params.organizationId);
+
+  if (ratingUpdateErr) {
+    throw new Error(
+      `Calificación guardada pero no se pudo actualizar el promedio del técnico: ${ratingUpdateErr.message}`
+    );
+  }
 
   await recordAuditLog(
     {

@@ -320,5 +320,5 @@ function mapAuthErrorMessage(rawMessage?: string): string {
     return "La contraseña no cumple con los requisitos mínimos de seguridad.";
   }
 
-  return rawMessage;
+  return "No pudimos completar la autenticación. Intenta nuevamente.";
 }

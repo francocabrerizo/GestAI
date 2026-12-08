@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import {
   assertPermission,
   hasAnyPermission,
+  hasPermission,
   PERMISSIONS,
 } from "@/shared/auth/permissions";
 import { getAuthContext } from "@/shared/auth/session";
@@ -385,8 +386,8 @@ export async function markConversationReadAction(
   conversationId: string
 ): Promise<ChatActionResult> {
   const ctx = await getAuthContext();
-  if (!hasAnyPermission(ctx, [PERMISSIONS.CHAT_READ, PERMISSIONS.CHAT_WRITE])) {
-    return { ok: false, error: "Sin permisos." };
+  if (!hasPermission(ctx, PERMISSIONS.CHAT_WRITE)) {
+    return { ok: false, error: "Sin permisos de escritura en el Inbox." };
   }
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(

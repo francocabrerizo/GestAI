@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import { normalizeCurrency } from "@/shared/db/types";
 import {
   deleteAsset,
@@ -29,10 +30,16 @@ const ALLOWED_AVATAR_MIMES = new Set([
 ]);
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
 
-async function safeSignAvatar(path: string | null): Promise<string | null> {
+async function safeSignAvatar(
+  path: string | null,
+  organizationId: string
+): Promise<string | null> {
   if (!path) return null;
   try {
-    return await getSignedAssetUrl(path, { expiresInSeconds: 60 * 30 });
+    return await getSignedAssetUrl(path, {
+      expiresInSeconds: 60 * 30,
+      organizationId,
+    });
   } catch {
     return null;
   }
@@ -195,7 +202,7 @@ export async function listOrganizationContacts(
   }
 
   const signedAvatars = await Promise.all(
-    contacts.map((c) => safeSignAvatar(c.avatar_storage_path))
+    contacts.map((c) => safeSignAvatar(c.avatar_storage_path, organizationId))
   );
 
   return contacts.map((c, idx) => ({
@@ -410,6 +417,12 @@ export async function createOrganizationContact(params: {
   const supabase = await createServerSupabaseClient();
   const d = params.input;
 
+  if (d.assignedTo) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      assignedUserId: d.assignedTo,
+    });
+  }
+
   const { data, error } = await supabase
     .from("contacts")
     .insert({
@@ -467,6 +480,12 @@ export async function updateOrganizationContact(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
   const d = params.input;
+
+  if (d.assignedTo) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      assignedUserId: d.assignedTo,
+    });
+  }
 
   const { data, error } = await supabase
     .from("contacts")
@@ -532,6 +551,11 @@ export async function quickUpdateOrganizationContact(params: {
     patch.status = status;
   }
   if (assignedTo !== undefined) {
+    if (assignedTo) {
+      await assertOrganizationReferences(supabase, params.organizationId, {
+        assignedUserId: assignedTo,
+      });
+    }
     patch.assigned_to = assignedTo;
   }
 
@@ -622,12 +646,16 @@ export async function uploadContactAvatarAsset(params: {
     .eq("organization_id", params.organizationId);
 
   if (error) {
-    await deleteAsset(uploaded.storagePath).catch(() => {});
+    await deleteAsset(uploaded.storagePath, {
+      organizationId: params.organizationId,
+    }).catch(() => {});
     throw new Error(`Error al guardar la foto del contacto: ${error.message}`);
   }
 
   if (existing.avatar_storage_path) {
-    await deleteAsset(existing.avatar_storage_path).catch(() => {});
+    await deleteAsset(existing.avatar_storage_path, {
+      organizationId: params.organizationId,
+    }).catch(() => {});
   }
 
   await recordAuditLog(
@@ -643,7 +671,7 @@ export async function uploadContactAvatarAsset(params: {
     supabase
   );
 
-  return safeSignAvatar(uploaded.storagePath);
+  return safeSignAvatar(uploaded.storagePath, params.organizationId);
 }
 
 export async function softDeleteOrganizationContact(params: {

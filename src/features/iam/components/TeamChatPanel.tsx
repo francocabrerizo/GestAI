@@ -67,6 +67,7 @@ export function TeamChatPanel({
   const [isSending, startSendTransition] = useTransition();
   const feedRef = useRef<HTMLDivElement>(null);
   const pollingRef = useRef(false);
+  const pollSeqRef = useRef(0);
 
   const pollLatestMessages = useCallback(async () => {
     if (pollingRef.current) return;
@@ -74,8 +75,10 @@ export function TeamChatPanel({
       return;
     }
     pollingRef.current = true;
+    const seq = ++pollSeqRef.current;
     try {
       const res = await refreshTeamMessagesAction();
+      if (seq !== pollSeqRef.current) return;
       if (res.ok && res.data) {
         const freshMessages = res.data;
         setPolledState({
@@ -152,6 +155,8 @@ export function TeamChatPanel({
       channelScope === "direct" ? (activeRecipient?.userId ?? null) : null;
 
     startSendTransition(async () => {
+      // Invalidar cualquier respuesta de polling en vuelo para que no sobrescriba el mensaje enviado
+      pollSeqRef.current += 1;
       addOptimisticMessage({
         id: nextOptimisticMsgId(),
         channelScope,
@@ -174,6 +179,7 @@ export function TeamChatPanel({
         return;
       }
 
+      pollSeqRef.current += 1;
       const saved = result.data;
       setPolledState((prev) => {
         const current =

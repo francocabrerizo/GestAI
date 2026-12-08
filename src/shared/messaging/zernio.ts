@@ -39,7 +39,7 @@ export function verifyZernioWebhookSignature(
     return { valid: false, secretConfigured: true };
   }
 
-  const cleanSig = signatureHeader.trim().replace(/^sha256=/i, "");
+  const cleanSig = signatureHeader.trim().replace(/^sha256=/i, "").toLowerCase();
   const expectedHex = crypto
     .createHmac("sha256", secret)
     .update(rawBody, "utf8")
@@ -67,7 +67,7 @@ export async function sendZernioOutboundMessage(
       ok: false,
       configured: false,
       error:
-        "ZERNIO_API_KEY no configurada en servidor. El mensaje se guardó en Supabase con estado pendiente de envío externo.",
+        "Integración de mensajería externa no configurada. El mensaje se guardó en el CRM con estado pendiente de envío.",
     };
   }
 
@@ -92,6 +92,7 @@ export async function sendZernioOutboundMessage(
           ...payload.metadata,
         },
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!response.ok) {

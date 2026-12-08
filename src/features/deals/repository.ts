@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import {
   normalizeCurrency,
   type Currency,
@@ -227,6 +228,12 @@ export async function createDealRecord(params: {
 }): Promise<DealRow> {
   const supabase = await createServerSupabaseClient();
 
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    contactIds: [params.contactId ?? null],
+    propertyId: params.propertyId ?? null,
+    assignedUserId: params.assignedTo ?? null,
+  });
+
   const resolvedAssignee = await resolveHybridLeadAssignee(
     params.organizationId,
     params.assignedTo ?? null,
@@ -324,6 +331,12 @@ export async function updateDealRecord(params: {
     : params.assignedTo !== undefined
       ? params.assignedTo
       : existing.assigned_to;
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    contactIds: [params.contactId ?? null],
+    propertyId: params.propertyId ?? null,
+    assignedUserId: nextAssignedTo ?? null,
+  });
 
   const trimmedSummary = params.aiSummary?.trim() || null;
   const summaryChanged = trimmedSummary !== existing.ai_summary;
@@ -451,6 +464,12 @@ export async function assignDealAgentRecord(params: {
   assignedTo: string | null;
 }): Promise<DealRow> {
   const supabase = await createServerSupabaseClient();
+
+  if (params.assignedTo) {
+    await assertOrganizationReferences(supabase, params.organizationId, {
+      assignedUserId: params.assignedTo,
+    });
+  }
 
   const { data, error } = await supabase
     .from("deals")

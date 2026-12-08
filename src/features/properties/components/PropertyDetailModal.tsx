@@ -29,6 +29,10 @@ import { cn } from "@/shared/lib/cn";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
 import {
+  sanitizeExternalHttpUrl,
+  sanitizeTelHref,
+} from "@/shared/lib/safe-links";
+import {
   Badge,
   Button,
   EmptyState,
@@ -456,13 +460,15 @@ export function PropertyDetailModal({
                     </div>
                     {property.ownerPhone ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <a
-                          href={`tel:${property.ownerPhone}`}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
-                        >
-                          <Phone className="h-3 w-3 text-emerald-500" />
-                          Llamar
-                        </a>
+                        {sanitizeTelHref(property.ownerPhone) ? (
+                          <a
+                            href={sanitizeTelHref(property.ownerPhone)!}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
+                          >
+                            <Phone className="h-3 w-3 text-emerald-500" />
+                            Llamar
+                          </a>
+                        ) : null}
                         {ownerWaHref ? (
                           <a
                             href={ownerWaHref}
@@ -516,13 +522,17 @@ export function PropertyDetailModal({
 
                     {property.activeLease.tenantPhone ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <a
-                          href={`tel:${property.activeLease.tenantPhone}`}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
-                        >
-                          <Phone className="h-3 w-3 text-emerald-500" />
-                          Llamar
-                        </a>
+                        {sanitizeTelHref(property.activeLease.tenantPhone) ? (
+                          <a
+                            href={
+                              sanitizeTelHref(property.activeLease.tenantPhone)!
+                            }
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.97]"
+                          >
+                            <Phone className="h-3 w-3 text-emerald-500" />
+                            Llamar
+                          </a>
+                        ) : null}
                         {tenantWaHref ? (
                           <a
                             href={tenantWaHref}
@@ -695,7 +705,7 @@ export function PropertyDetailModal({
                           className="flex items-center justify-between gap-2"
                         >
                           <a
-                            href={doc.signedUrl ?? "#"}
+                            href={sanitizeExternalHttpUrl(doc.signedUrl) ?? "#"}
                             target="_blank"
                             rel="noreferrer"
                             className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-[var(--text-primary)] hover:text-emerald-600 dark:hover:text-emerald-400"

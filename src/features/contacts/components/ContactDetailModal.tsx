@@ -27,6 +27,11 @@ import { cn } from "@/shared/lib/cn";
 import { formatDateTimeInTimezone, shiftIsoDateDays } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
 import {
+  sanitizeInstagramHref,
+  sanitizeMailtoHref,
+  sanitizeTelHref,
+} from "@/shared/lib/safe-links";
+import {
   Badge,
   Button,
   EmptyState,
@@ -176,7 +181,9 @@ export function ContactDetailModal({
 
   const initials = getContactInitials(contact.fullName);
   const waHref = sanitizeWhatsAppHref(contact.phone, contact.whatsappId);
-  const igClean = contact.instagramHandle?.replace(/^@+/, "");
+  const telHref = sanitizeTelHref(contact.phone);
+  const mailtoHref = sanitizeMailtoHref(contact.email);
+  const igInfo = sanitizeInstagramHref(contact.instagramHandle);
   const hasPersonalDetails =
     contact.age !== null ||
     Boolean(contact.nationalId) ||
@@ -383,13 +390,15 @@ export function ContactDetailModal({
                           )}
                           Copiar
                         </button>
-                        <a
-                          href={`tel:${contact.phone}`}
-                          className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.96]"
-                        >
-                          <Phone className="h-3 w-3 text-emerald-500" />
-                          Llamar
-                        </a>
+                        {telHref ? (
+                          <a
+                            href={telHref}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] active:scale-[0.96]"
+                          >
+                            <Phone className="h-3 w-3 text-emerald-500" />
+                            Llamar
+                          </a>
+                        ) : null}
                         {waHref ? (
                           <a
                             href={waHref}
@@ -443,12 +452,18 @@ export function ContactDetailModal({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2 text-xs">
                         <Mail className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        <a
-                          href={`mailto:${contact.email}`}
-                          className="truncate text-[var(--text-primary)] hover:text-emerald-600 hover:underline dark:hover:text-emerald-400"
-                        >
-                          {contact.email}
-                        </a>
+                        {mailtoHref ? (
+                          <a
+                            href={mailtoHref}
+                            className="truncate text-[var(--text-primary)] hover:text-emerald-600 hover:underline dark:hover:text-emerald-400"
+                          >
+                            {contact.email}
+                          </a>
+                        ) : (
+                          <span className="truncate text-[var(--text-primary)]">
+                            {contact.email}
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -467,16 +482,16 @@ export function ContactDetailModal({
                     </div>
                   ) : null}
 
-                  {igClean ? (
+                  {igInfo ? (
                     <div className="flex items-center justify-between gap-2">
                       <a
-                        href={`https://instagram.com/${igClean}`}
+                        href={igInfo.href}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] hover:text-emerald-600 hover:underline dark:hover:text-emerald-400"
                       >
                         <AtSign className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        <span>{igClean}</span>
+                        <span>{igInfo.username}</span>
                         <ArrowUpRight className="h-3 w-3 text-[var(--text-muted)]" />
                       </a>
                     </div>

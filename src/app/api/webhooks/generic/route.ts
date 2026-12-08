@@ -64,7 +64,14 @@ export async function POST(request: NextRequest) {
 
   let payload: Record<string, unknown>;
   try {
-    payload = (await request.json()) as Record<string, unknown>;
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json(
+        { ok: false, error: "Cuerpo JSON inválido." },
+        { status: 400 }
+      );
+    }
+    payload = parsed as Record<string, unknown>;
   } catch {
     return NextResponse.json(
       { ok: false, error: "Cuerpo JSON inválido." },
@@ -128,13 +135,11 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
+    console.error("[webhook/generic] unexpected error:", error);
     return NextResponse.json(
       {
         ok: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Error procesando webhook genérico.",
+        error: "Error interno procesando webhook genérico.",
       },
       { status: 500 }
     );

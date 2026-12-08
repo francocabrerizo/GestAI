@@ -35,6 +35,7 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
+import { sanitizeExternalHttpUrl } from "@/shared/lib/safe-links";
 import { normalizeSearchText } from "@/shared/lib/search";
 import {
   Button,
@@ -146,6 +147,7 @@ export function ChatClientView({
   );
   const [openingMediaId, setOpeningMediaId] = useState<string | null>(null);
   const pollingRef = useRef(false);
+  const syncSeqRef = useRef(0);
   const selectedIdRef = useRef<string | null>(selectedId);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -183,19 +185,25 @@ export function ChatClientView({
 
   const syncInboxSnapshot = useCallback(
     async (targetConvId?: string | null) => {
-      if (pollingRef.current) return;
+      const isManualSwitch = targetConvId !== undefined;
+      if (!isManualSwitch && pollingRef.current) return;
       if (
+        !isManualSwitch &&
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
       ) {
         return;
       }
-      pollingRef.current = true;
+      if (!isManualSwitch) {
+        pollingRef.current = true;
+      }
+      const seq = ++syncSeqRef.current;
       try {
-        const activeId = targetConvId ?? selectedIdRef.current;
+        const activeId = isManualSwitch ? targetConvId : selectedIdRef.current;
         const res = await refreshChatInboxAction({
           activeConversationId: activeId,
         });
+        if (seq !== syncSeqRef.current) return;
         if (res.ok && res.data) {
           const { conversations: freshList, activeMessages } = res.data;
           updateConversations((prev) => {
@@ -214,7 +222,9 @@ export function ChatClientView({
       } catch {
         // Polling de fondo silencioso
       } finally {
-        pollingRef.current = false;
+        if (!isManualSwitch) {
+          pollingRef.current = false;
+        }
       }
     },
     [updateConversations]
@@ -316,7 +326,7 @@ export function ChatClientView({
   function handleSelectConversation(conv: ChatConversationItem) {
     setSelectedId(conv.id);
     setMobilePane("thread");
-    if (conv.unreadCount > 0) {
+    if (data.canWrite && conv.unreadCount > 0) {
       updateConversations((prev) =>
         prev.map((item) =>
           item.id === conv.id ? { ...item, unreadCount: 0 } : item
@@ -333,14 +343,15 @@ export function ChatClientView({
     setOpeningMediaId(messageId);
     try {
       const res = await getChatMessageMediaUrlAction(messageId);
-      if (!res.ok || !res.data?.url) {
+      const safeUrl = sanitizeExternalHttpUrl(res.data?.url);
+      if (!res.ok || !safeUrl) {
         toast.error(
           "No se pudo abrir el adjunto",
           res.error ?? "Intenta nuevamente."
         );
         return;
       }
-      window.open(res.data.url, "_blank", "noopener,noreferrer");
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     } catch {
       toast.error("No se pudo abrir el adjunto privado.");
     } finally {
@@ -356,6 +367,7 @@ export function ChatClientView({
     setError(null);
 
     startSendTransition(async () => {
+      syncSeqRef.current += 1;
       const res = await sendChatMessageAction({
         conversationId: convId,
         body: text,
@@ -366,6 +378,7 @@ export function ChatClientView({
         return;
       }
 
+      syncSeqRef.current += 1;
       setDraftBody("");
       if (res.data) {
         const createdMessage = res.data;

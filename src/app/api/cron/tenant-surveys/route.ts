@@ -62,8 +62,9 @@ async function handleTenantSurveysCron(request: NextRequest) {
     .limit(100);
 
   if (error) {
+    console.error("[cron/tenant-surveys] query error:", error);
     return NextResponse.json(
-      { ok: false, error: `Error consultando encuestas: ${error.message}` },
+      { ok: false, error: "Error consultando encuestas programadas." },
       { status: 500 }
     );
   }
@@ -152,12 +153,20 @@ async function handleTenantSurveysCron(request: NextRequest) {
 
     if (!dispatch.sent) continue;
 
-    await admin
+    const { error: markSentErr } = await admin
       .from("tenant_surveys")
       .update({ status: "sent", sent_at: nowIso })
       .eq("id", survey.id)
       .eq("organization_id", survey.organization_id)
       .eq("status", "scheduled");
+
+    if (markSentErr) {
+      console.error(
+        `[cron/tenant-surveys] failed to update survey ${survey.id}:`,
+        markSentErr
+      );
+      continue;
+    }
 
     // Programar la próxima encuesta trimestral (+3 meses) usando la zona horaria real de la organización
     const orgTimezone = resolveOrganizationTimezone(
@@ -172,7 +181,7 @@ async function handleTenantSurveysCron(request: NextRequest) {
       orgTimezone
     );
 
-    await admin.from("tenant_surveys").insert({
+    const { error: nextInsertErr } = await admin.from("tenant_surveys").insert({
       organization_id: survey.organization_id,
       contract_id: survey.contract_id,
       tenant_contact_id: survey.tenant_contact_id,
@@ -180,6 +189,12 @@ async function handleTenantSurveysCron(request: NextRequest) {
       scheduled_send_at: nextScheduledUtc,
       status: "scheduled",
     });
+    if (nextInsertErr) {
+      console.error(
+        `[cron/tenant-surveys] failed to schedule next survey for contract ${survey.contract_id}:`,
+        nextInsertErr
+      );
+    }
 
     await recordAuditLog(
       {

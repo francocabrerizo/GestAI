@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
 
 export const CALENDAR_EVENT_TYPES = [
   "showing",
@@ -45,7 +46,8 @@ const baseCalendarEventFields = {
   date: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Selecciona una fecha válida."),
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Selecciona una fecha válida.")
+    .refine(isValidIsoCalendarDate, "La fecha seleccionada no existe en el calendario."),
   startTime: z
     .string()
     .trim()

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
 
 export const CHAT_CHANNELS = [
   "whatsapp",
@@ -91,7 +92,8 @@ export const scheduleVisitFromChatSchema = z
     date: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida."),
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida.")
+      .refine(isValidIsoCalendarDate, "La fecha seleccionada no existe en el calendario."),
     startTime: z
       .string()
       .trim()

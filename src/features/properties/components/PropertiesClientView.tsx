@@ -38,6 +38,7 @@ import type {
 import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatMoney } from "@/shared/lib/format";
+import { sanitizeTelHref } from "@/shared/lib/safe-links";
 import {
   Button,
   ConfirmDialog,
@@ -1298,9 +1299,9 @@ export function PropertiesClientView({
                         </div>
 
                         <div className="flex items-center gap-1">
-                          {quickPhone ? (
+                          {sanitizeTelHref(quickPhone) ? (
                             <a
-                              href={`tel:${quickPhone}`}
+                              href={sanitizeTelHref(quickPhone)!}
                               title="Llamar por teléfono"
                               aria-label="Llamar por teléfono"
                               className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] transition-all duration-150 hover:border-emerald-500/40 hover:text-emerald-600 active:scale-[0.94] dark:hover:text-emerald-400"

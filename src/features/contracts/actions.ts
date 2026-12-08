@@ -285,14 +285,19 @@ export async function getSettlementPdfUrlAction(
     };
   }
 
-  if (!entryId || entryId.trim().length < 8) {
+  const cleanEntryId = (entryId ?? "").trim();
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      cleanEntryId
+    )
+  ) {
     return { ok: false, error: "Identificador de liquidación inválido." };
   }
 
   try {
     const url = await getSettlementPdfSignedUrl({
       organizationId: ctx.organization.id,
-      entryId,
+      entryId: cleanEntryId,
     });
     return { ok: true, data: { url } };
   } catch (error) {

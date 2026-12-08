@@ -34,6 +34,13 @@ export interface SignedUploadUrlResult {
 export interface SignedAssetUrlOptions {
   expiresInSeconds?: number;
   downloadFileName?: string;
+  /** Si se indica, exige que `storagePath` pertenezca estrictamente al prefijo `${organizationId}/`. */
+  organizationId?: string;
+}
+
+export interface DeleteAssetOptions {
+  /** Si se indica, exige que `storagePath` pertenezca estrictamente al prefijo `${organizationId}/`. */
+  organizationId?: string;
 }
 
 export interface StorageProvider {
@@ -45,7 +52,7 @@ export interface StorageProvider {
     storagePath: string,
     options?: SignedAssetUrlOptions
   ): Promise<string>;
-  deleteAsset(storagePath: string): Promise<void>;
+  deleteAsset(storagePath: string, options?: DeleteAssetOptions): Promise<void>;
 }
 
 const DEFAULT_BUCKET = process.env.GESTAI_STORAGE_BUCKET || "gestai-assets";
@@ -56,11 +63,17 @@ export function assertRelativeStoragePath(storagePath: string): string {
   if (
     !trimmed ||
     trimmed.startsWith("/") ||
+    trimmed.startsWith(".") ||
     trimmed.includes("..") ||
-    /^https?:\/\//i.test(trimmed)
+    trimmed.includes("\\") ||
+    trimmed.includes("//") ||
+    /[\u0000-\u001f\u007f]/.test(trimmed) ||
+    /%2e/i.test(trimmed) ||
+    /%2f|%5c/i.test(trimmed) ||
+    /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
   ) {
     throw new Error(
-      `Ruta de storage inválida ("${storagePath}"). Solo se permiten storage_path relativos sin URL completa.`
+      `Ruta de storage inválida ("${storagePath}"). Solo se permiten storage_path relativos seguros.`
     );
   }
 
@@ -76,12 +89,29 @@ function sanitizeSegment(value: string): string {
     .toLowerCase();
 }
 
+export function assertOrganizationStoragePath(
+  storagePath: string,
+  organizationId: string
+): string {
+  const relativePath = assertRelativeStoragePath(storagePath);
+  const safeOrg = sanitizeSegment(organizationId);
+  if (!safeOrg || !relativePath.toLowerCase().startsWith(`${safeOrg}/`)) {
+    throw new Error(
+      "Acceso denegado: la ruta de archivo no corresponde a tu organización."
+    );
+  }
+  return relativePath;
+}
+
 export function buildRelativeStoragePath(
   organizationId: string,
   folder: string,
   fileName: string
 ): string {
   const safeOrg = sanitizeSegment(organizationId);
+  if (!safeOrg) {
+    throw new Error("Identificador de organización inválido para Storage.");
+  }
   const safeFolder = folder
     .split("/")
     .map(sanitizeSegment)
@@ -161,7 +191,9 @@ class SupabaseStorageAdapter implements StorageProvider {
     storagePath: string,
     options?: SignedAssetUrlOptions
   ): Promise<string> {
-    const relativePath = assertRelativeStoragePath(storagePath);
+    const relativePath = options?.organizationId
+      ? assertOrganizationStoragePath(storagePath, options.organizationId)
+      : assertRelativeStoragePath(storagePath);
     const supabase = createAdminSupabaseClient();
     const expiresIn = options?.expiresInSeconds ?? 60 * 15;
 
@@ -180,8 +212,13 @@ class SupabaseStorageAdapter implements StorageProvider {
     return data.signedUrl;
   }
 
-  async deleteAsset(storagePath: string): Promise<void> {
-    const relativePath = assertRelativeStoragePath(storagePath);
+  async deleteAsset(
+    storagePath: string,
+    options?: DeleteAssetOptions
+  ): Promise<void> {
+    const relativePath = options?.organizationId
+      ? assertOrganizationStoragePath(storagePath, options.organizationId)
+      : assertRelativeStoragePath(storagePath);
     const supabase = createAdminSupabaseClient();
 
     const { error } = await supabase.storage
@@ -213,6 +250,9 @@ export function getSignedAssetUrl(
   return activeStorageProvider.getSignedAssetUrl(storagePath, options);
 }
 
-export function deleteAsset(storagePath: string): Promise<void> {
-  return activeStorageProvider.deleteAsset(storagePath);
+export function deleteAsset(
+  storagePath: string,
+  options?: DeleteAssetOptions
+): Promise<void> {
+  return activeStorageProvider.deleteAsset(storagePath, options);
 }

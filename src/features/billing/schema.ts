@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  isValidIsoCalendarDate,
+  isValidIsoYearMonth,
+} from "@/shared/db/tenant-guards";
+import { MAX_MONEY_AMOUNT, parseLocalizedMoneyInput } from "@/shared/lib/money";
 
 export const FINANCIAL_ENTRY_TYPES = [
   "rent_income",
@@ -33,13 +38,17 @@ const optionalUuid = z
 const positiveAmount = z
   .union([z.number(), z.string()])
   .transform((val) => {
-    const num =
-      typeof val === "number" ? val : Number(val.trim().replace(",", "."));
-    return Number.isFinite(num) ? num : Number.NaN;
+    if (typeof val === "number") {
+      return Number.isFinite(val) && val >= 0 && val <= MAX_MONEY_AMOUNT
+        ? val
+        : Number.NaN;
+    }
+    const parsed = parseLocalizedMoneyInput(val);
+    return parsed === null ? Number.NaN : parsed;
   })
   .refine(
-    (val) => !Number.isNaN(val) && val >= 0,
-    "Ingresa un monto numérico válido mayor o igual a 0."
+    (val) => !Number.isNaN(val) && val >= 0 && val <= MAX_MONEY_AMOUNT,
+    "Ingresa un monto numérico válido entre 0 y 999.999.999.999,99."
   );
 
 export const createFinancialEntrySchema = z.object({
@@ -49,13 +58,19 @@ export const createFinancialEntrySchema = z.object({
   periodMonth: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}$/, "Indica el período en formato AAAA-MM.")
+    .refine(
+      (val) => val === "" || isValidIsoYearMonth(val),
+      "Indica el período en formato AAAA-MM válido."
+    )
     .optional()
     .or(z.literal("")),
   dueDate: z
     .string()
     .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha de vencimiento inválida.")
+    .refine(
+      (val) => val === "" || isValidIsoCalendarDate(val),
+      "Fecha de vencimiento inválida."
+    )
     .optional()
     .or(z.literal("")),
   amount: positiveAmount,

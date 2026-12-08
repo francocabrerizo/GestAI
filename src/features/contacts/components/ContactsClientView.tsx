@@ -141,6 +141,7 @@ export function ContactsClientView({
     message: string;
   } | null>(null);
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
+  const historySeqRef = useRef(0);
 
   // Asistente de 3 pasos (RF-03) y confirmaciones
   const [formOpen, setFormOpen] = useState(false);
@@ -262,24 +263,39 @@ export function ContactsClientView({
   }, [visibleContacts, selectedContactId]);
 
   const loadContactHistory = useCallback(async (contactId: string) => {
+    const seq = ++historySeqRef.current;
     setLoadingHistoryId(contactId);
     setHistoryErrorState((prev) =>
       prev?.contactId === contactId ? null : prev
     );
 
-    const res = await getContactHistoryAction(contactId);
-    setLoadingHistoryId((curr) => (curr === contactId ? null : curr));
+    try {
+      const res = await getContactHistoryAction(contactId);
+      if (seq === historySeqRef.current) {
+        setLoadingHistoryId((curr) => (curr === contactId ? null : curr));
+      }
 
-    if (!res.ok || !res.data) {
-      setHistoryErrorState({
-        contactId,
-        message: res.error ?? "No se pudo cargar el historial.",
-      });
-      return;
+      if (!res.ok || !res.data) {
+        if (seq === historySeqRef.current) {
+          setHistoryErrorState({
+            contactId,
+            message: res.error ?? "No se pudo cargar el historial.",
+          });
+        }
+        return;
+      }
+
+      const payload = res.data;
+      setHistoryCache((prev) => ({ ...prev, [contactId]: payload }));
+    } catch {
+      if (seq === historySeqRef.current) {
+        setLoadingHistoryId((curr) => (curr === contactId ? null : curr));
+        setHistoryErrorState({
+          contactId,
+          message: "No se pudo cargar el historial del contacto.",
+        });
+      }
     }
-
-    const payload = res.data;
-    setHistoryCache((prev) => ({ ...prev, [contactId]: payload }));
   }, []);
 
   function handleOpenContact(contact: ContactListItem) {

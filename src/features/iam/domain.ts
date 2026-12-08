@@ -226,15 +226,38 @@ export function buildUniqueOrganizationSlug(name: string): string {
 
 export function sanitizeNextPath(nextPath?: string | null): string {
   if (!nextPath) return "/";
-  if (!nextPath.startsWith("/") || nextPath.startsWith("//")) {
-    return "/";
-  }
+  const trimmed = nextPath.trim();
   if (
-    nextPath.startsWith("/login") ||
-    nextPath.startsWith("/register") ||
-    nextPath.startsWith("/change-password")
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
   ) {
     return "/";
   }
-  return nextPath;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, "http://localhost");
+  } catch {
+    return "/";
+  }
+
+  if (parsed.origin !== "http://localhost" || !parsed.pathname.startsWith("/")) {
+    return "/";
+  }
+
+  if (
+    parsed.pathname === "/login" ||
+    parsed.pathname.startsWith("/login/") ||
+    parsed.pathname === "/register" ||
+    parsed.pathname.startsWith("/register/") ||
+    parsed.pathname === "/change-password" ||
+    parsed.pathname.startsWith("/change-password/")
+  ) {
+    return "/";
+  }
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

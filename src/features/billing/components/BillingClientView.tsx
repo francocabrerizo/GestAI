@@ -20,6 +20,7 @@ import { cn } from "@/shared/lib/cn";
 import { openGestAiCopilot } from "@/shared/lib/copilot-events";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { sanitizeExternalHttpUrl } from "@/shared/lib/safe-links";
 import {
   Button,
   ConfirmDialog,
@@ -148,11 +149,12 @@ export function BillingClientView({ data, canUseAi }: BillingClientViewProps) {
     setOpeningDocKey(key);
     try {
       const res = await getFinancialEntryDocumentUrlAction({ entryId, kind });
-      if (!res.ok || !res.url) {
+      const safeUrl = sanitizeExternalHttpUrl(res.url);
+      if (!res.ok || !safeUrl) {
         setError(res.error ?? "No se pudo abrir el documento.");
         return;
       }
-      window.open(res.url, "_blank", "noopener,noreferrer");
+      window.open(safeUrl, "_blank", "noopener,noreferrer");
     } catch {
       setError("No se pudo abrir el documento privado.");
     } finally {

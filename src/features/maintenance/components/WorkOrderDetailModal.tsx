@@ -21,6 +21,7 @@ import {
 import { cn } from "@/shared/lib/cn";
 import { formatDateTimeInTimezone } from "@/shared/lib/dates";
 import { formatMoney } from "@/shared/lib/format";
+import { sanitizeTelHref } from "@/shared/lib/safe-links";
 import { Badge, Button, InlineAlert, InsetTile, Modal } from "@/shared/ui";
 import {
   CHARGED_TO_LABELS,
@@ -213,13 +214,15 @@ export function WorkOrderDetailModal({
               </span>
               {order.reportedByPhone ? (
                 <div className="flex items-center gap-1.5">
-                  <a
-                    href={`tel:${order.reportedByPhone}`}
-                    className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  >
-                    <Phone className="h-3 w-3 text-emerald-500" />
-                    Llamar
-                  </a>
+                  {sanitizeTelHref(order.reportedByPhone) ? (
+                    <a
+                      href={sanitizeTelHref(order.reportedByPhone)!}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Phone className="h-3 w-3 text-emerald-500" />
+                      Llamar
+                    </a>
+                  ) : null}
                   {reporterWaHref ? (
                     <a
                       href={reporterWaHref}
@@ -299,9 +302,9 @@ export function WorkOrderDetailModal({
                 </a>
               ) : null}
 
-              {techPhone ? (
+              {sanitizeTelHref(techPhone) ? (
                 <a
-                  href={`tel:${techPhone}`}
+                  href={sanitizeTelHref(techPhone)!}
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <Phone className="h-3.5 w-3.5 text-emerald-500" />

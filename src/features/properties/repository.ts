@@ -1,5 +1,6 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import {
   normalizeCurrency,
   normalizeRegion,
@@ -45,9 +46,15 @@ const ALLOWED_MEDIA_MIMES = new Set([
 ]);
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024; // 15 MB
 
-async function safeSignStoragePath(path: string): Promise<string | null> {
+async function safeSignStoragePath(
+  path: string,
+  organizationId: string
+): Promise<string | null> {
   try {
-    return await getSignedAssetUrl(path, { expiresInSeconds: 60 * 30 });
+    return await getSignedAssetUrl(path, {
+      expiresInSeconds: 60 * 30,
+      organizationId,
+    });
   } catch {
     return null;
   }
@@ -203,7 +210,7 @@ export async function listOrganizationProperties(
   const signedCoverUrls = await Promise.all(
     properties.map(async (p) => {
       const coverPath = mediaByProperty.get(p.id)?.coverPath ?? null;
-      return coverPath ? safeSignStoragePath(coverPath) : null;
+      return coverPath ? safeSignStoragePath(coverPath, organizationId) : null;
     })
   );
 
@@ -315,7 +322,7 @@ export async function getPropertyPanelDetail(
     mediaRows.map(async (row) => ({
       id: row.id,
       storagePath: row.storage_path,
-      signedUrl: await safeSignStoragePath(row.storage_path),
+      signedUrl: await safeSignStoragePath(row.storage_path, organizationId),
       mediaType: (row.media_type === "document"
         ? "document"
         : row.media_type === "floorplan"
@@ -424,6 +431,11 @@ export async function createOrganizationProperty(params: {
   const supabase = await createServerSupabaseClient();
   const d = params.input;
 
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    contactIds: [d.ownerContactId || null],
+    assignedUserId: d.assignedAgentId || null,
+  });
+
   const { data, error } = await supabase
     .from("properties")
     .insert({
@@ -488,6 +500,11 @@ export async function updateOrganizationProperty(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
   const d = params.input;
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    contactIds: [d.ownerContactId || null],
+    assignedUserId: d.assignedAgentId || null,
+  });
 
   const { data, error } = await supabase
     .from("properties")
@@ -591,6 +608,11 @@ export async function quickUpdateOrganizationProperty(params: {
     patch.status = status;
   }
   if (assignedAgentId !== undefined) {
+    if (assignedAgentId) {
+      await assertOrganizationReferences(supabase, params.organizationId, {
+        assignedUserId: assignedAgentId,
+      });
+    }
     patch.assigned_agent_id = assignedAgentId;
   }
 
@@ -809,7 +831,9 @@ export async function finalizePropertyMediaUpload(params: {
     .single();
 
   if (error || !row) {
-    await deleteAsset(relativePath).catch(() => {});
+    await deleteAsset(relativePath, {
+      organizationId: params.organizationId,
+    }).catch(() => {});
     throw new Error(
       `Archivo subido pero falló el registro en DB: ${error?.message ?? "error"}`
     );
@@ -835,7 +859,7 @@ export async function finalizePropertyMediaUpload(params: {
   return {
     id: row.id,
     storagePath: row.storage_path,
-    signedUrl: await safeSignStoragePath(row.storage_path),
+    signedUrl: await safeSignStoragePath(row.storage_path, params.organizationId),
     mediaType,
     mimeType: row.mime_type,
     isCover: row.is_cover,
@@ -930,7 +954,9 @@ export async function uploadPropertyMediaAsset(params: {
     .single();
 
   if (error || !row) {
-    await deleteAsset(uploaded.storagePath).catch(() => {});
+    await deleteAsset(uploaded.storagePath, {
+      organizationId: params.organizationId,
+    }).catch(() => {});
     throw new Error(
       `Archivo subido pero falló el registro en DB: ${error?.message ?? "error"}`
     );
@@ -956,7 +982,7 @@ export async function uploadPropertyMediaAsset(params: {
   return {
     id: row.id,
     storagePath: row.storage_path,
-    signedUrl: await safeSignStoragePath(row.storage_path),
+    signedUrl: await safeSignStoragePath(row.storage_path, params.organizationId),
     mediaType,
     mimeType: row.mime_type,
     isCover: row.is_cover,
@@ -972,6 +998,18 @@ export async function setPropertyCoverAsset(params: {
   mediaId: string;
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
+
+  const { data: targetMedia, error: lookupError } = await supabase
+    .from("property_media")
+    .select("id")
+    .eq("id", params.mediaId)
+    .eq("organization_id", params.organizationId)
+    .eq("property_id", params.propertyId)
+    .maybeSingle();
+
+  if (lookupError || !targetMedia) {
+    throw new Error("No encontramos la imagen seleccionada para esta propiedad.");
+  }
 
   await supabase
     .from("property_media")
@@ -1026,7 +1064,9 @@ export async function deletePropertyMediaAsset(params: {
     throw new Error("No encontramos el archivo indicado.");
   }
 
-  await deleteAsset(media.storage_path);
+  await deleteAsset(media.storage_path, {
+    organizationId: params.organizationId,
+  });
 
   const { error: deleteError } = await supabase
     .from("property_media")

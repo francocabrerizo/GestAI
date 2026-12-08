@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
+import { MAX_MONEY_AMOUNT, parseLocalizedMoneyInput } from "@/shared/lib/money";
 
 export const DEAL_STAGES = [
   "ai_qualified",
@@ -27,15 +29,21 @@ const optionalNumber = z
   .optional()
   .transform((val) => {
     if (val === undefined || val === null) return undefined;
-    if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
+    if (typeof val === "number") {
+      return Number.isFinite(val) && val >= 0 && val <= MAX_MONEY_AMOUNT
+        ? val
+        : Number.NaN;
+    }
     const trimmed = val.trim();
     if (!trimmed) return undefined;
-    const parsed = Number(trimmed.replace(",", "."));
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
+    const parsed = parseLocalizedMoneyInput(trimmed);
+    return parsed === null ? Number.NaN : parsed;
   })
   .refine(
-    (val) => val === undefined || (!Number.isNaN(val) && val >= 0),
-    "El valor estimado debe ser un número mayor o igual a 0."
+    (val) =>
+      val === undefined ||
+      (!Number.isNaN(val) && val >= 0 && val <= MAX_MONEY_AMOUNT),
+    "El valor estimado debe ser un número válido mayor o igual a 0."
   );
 
 const optionalIsoDate = z
@@ -44,7 +52,7 @@ const optionalIsoDate = z
   .optional()
   .transform((val) => (val && val.length > 0 ? val : undefined))
   .refine(
-    (val) => val === undefined || /^\d{4}-\d{2}-\d{2}$/.test(val),
+    (val) => val === undefined || isValidIsoCalendarDate(val),
     "Usa una fecha válida en formato AAAA-MM-DD."
   );
 

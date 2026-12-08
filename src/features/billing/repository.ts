@@ -1,8 +1,9 @@
 import { recordAuditLog } from "@/shared/audit";
 import { createServerSupabaseClient } from "@/shared/db/supabase-server";
+import { assertOrganizationReferences } from "@/shared/db/tenant-guards";
 import { normalizeCurrency, type Currency } from "@/shared/db/types";
 import { getOrgCurrentMonthIso } from "@/shared/lib/dates";
-import { getSignedAssetUrl, uploadAsset } from "@/shared/storage";
+import { deleteAsset, getSignedAssetUrl, uploadAsset } from "@/shared/storage";
 import {
   normalizeEntryType,
   normalizeFinancialStatus,
@@ -201,6 +202,7 @@ export async function getFinancialEntryDocumentSignedUrl(params: {
 
   return getSignedAssetUrl(storagePath, {
     expiresInSeconds: 60 * 15,
+    organizationId: params.organizationId,
   });
 }
 
@@ -222,6 +224,12 @@ export async function createFinancialEntryRecord(params: {
   receiptStoragePath?: string;
 }): Promise<string> {
   const supabase = await createServerSupabaseClient();
+
+  await assertOrganizationReferences(supabase, params.organizationId, {
+    propertyId: params.propertyId ?? null,
+    contactIds: [params.contactId ?? null],
+    contractId: params.contractId ?? null,
+  });
 
   const periodMonthDate = params.periodMonth
     ? `${params.periodMonth}-01`
@@ -287,7 +295,7 @@ export async function updateFinancialEntryStatusRecord(params: {
 }): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
-  const { error } = await supabase
+  const { data: updatedEntry, error } = await supabase
     .from("financial_entries")
     .update({
       status: params.status,
@@ -297,7 +305,9 @@ export async function updateFinancialEntryStatusRecord(params: {
         : {}),
     })
     .eq("id", params.entryId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(
@@ -305,14 +315,24 @@ export async function updateFinancialEntryStatusRecord(params: {
     );
   }
 
+  if (!updatedEntry) {
+    throw new Error("Movimiento financiero no encontrado en tu organización.");
+  }
+
   // Si se anula una liquidación a propietario, liberar las órdenes de mantenimiento asociadas
   // para que vuelvan a figurar pendientes en la próxima liquidación.
   if (params.status === "canceled") {
-    await supabase
+    const { error: releaseError } = await supabase
       .from("work_orders")
       .update({ settled_in_entry_id: null })
       .eq("organization_id", params.organizationId)
       .eq("settled_in_entry_id", params.entryId);
+
+    if (releaseError) {
+      throw new Error(
+        `Movimiento anulado pero no se pudieron liberar las órdenes de mantenimiento asociadas: ${releaseError.message}`
+      );
+    }
   }
 
   await recordAuditLog(
@@ -334,8 +354,20 @@ export async function uploadFinancialReceiptRecord(params: {
   actorUserId: string;
   entryId: string;
   file: File;
+  contentType?: string;
 }): Promise<string> {
   const supabase = await createServerSupabaseClient();
+
+  const { data: existingEntry, error: existingErr } = await supabase
+    .from("financial_entries")
+    .select("id, receipt_storage_path")
+    .eq("id", params.entryId)
+    .eq("organization_id", params.organizationId)
+    .maybeSingle();
+
+  if (existingErr || !existingEntry) {
+    throw new Error("Movimiento financiero no encontrado en tu organización.");
+  }
 
   const buffer = await params.file.arrayBuffer();
   const uploaded = await uploadAsset({
@@ -343,19 +375,33 @@ export async function uploadFinancialReceiptRecord(params: {
     folder: "receipts",
     fileName: params.file.name || "comprobante.pdf",
     fileBody: new Uint8Array(buffer),
-    contentType: params.file.type || "application/octet-stream",
+    contentType: params.contentType || params.file.type || "application/pdf",
   });
 
-  const { error } = await supabase
+  const { data: updatedEntry, error } = await supabase
     .from("financial_entries")
     .update({ receipt_storage_path: uploaded.storagePath })
     .eq("id", params.entryId)
-    .eq("organization_id", params.organizationId);
+    .eq("organization_id", params.organizationId)
+    .select("id")
+    .maybeSingle();
 
-  if (error) {
+  if (error || !updatedEntry) {
+    await deleteAsset(uploaded.storagePath, {
+      organizationId: params.organizationId,
+    }).catch(() => undefined);
     throw new Error(
-      `Se subió el comprobante pero no se pudo asociar al movimiento: ${error.message}`
+      `No se pudo asociar el comprobante al movimiento: ${error?.message ?? "movimiento no encontrado"}`
     );
+  }
+
+  if (
+    existingEntry.receipt_storage_path &&
+    existingEntry.receipt_storage_path !== uploaded.storagePath
+  ) {
+    await deleteAsset(existingEntry.receipt_storage_path, {
+      organizationId: params.organizationId,
+    }).catch(() => undefined);
   }
 
   await recordAuditLog(

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/shared/lib/cn";
 import { formatMoney } from "@/shared/lib/format";
+import { sanitizeTelHref } from "@/shared/lib/safe-links";
 import { Badge, Button, InsetTile, Modal } from "@/shared/ui";
 import {
   computeDaysUntil,
@@ -202,9 +203,9 @@ export function LeaseDetailModal({
                   </p>
                 ) : null}
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  {contract.tenantPhone ? (
+                  {sanitizeTelHref(contract.tenantPhone) ? (
                     <a
-                      href={`tel:${contract.tenantPhone}`}
+                      href={sanitizeTelHref(contract.tenantPhone)!}
                       className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)]"
                     >
                       <Phone className="h-3 w-3 text-emerald-500" />
@@ -249,9 +250,9 @@ export function LeaseDetailModal({
                 ) : null}
                 {contract.ownerContactId ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {contract.ownerPhone ? (
+                    {sanitizeTelHref(contract.ownerPhone) ? (
                       <a
-                        href={`tel:${contract.ownerPhone}`}
+                        href={sanitizeTelHref(contract.ownerPhone)!}
                         className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)]"
                       >
                         <Phone className="h-3 w-3 text-emerald-500" />

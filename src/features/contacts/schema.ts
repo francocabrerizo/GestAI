@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
 import { parseLocalizedMoneyInput } from "@/shared/lib/money";
 
 const localizedBudgetField = z
@@ -68,7 +69,11 @@ const contactBaseSchema = z
     nationalId: z.string().trim().max(40).optional().or(z.literal("")),
     birthDate: z
       .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, "Fecha inválida (AAAA-MM-DD).")
+      .trim()
+      .refine(
+        (val) => val === "" || isValidIsoCalendarDate(val),
+        "Fecha inválida (AAAA-MM-DD)."
+      )
       .optional()
       .or(z.literal("")),
     contactRoles: z

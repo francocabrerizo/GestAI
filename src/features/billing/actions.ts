@@ -113,6 +113,28 @@ export async function updateFinancialEntryStatusAction(input: {
   }
 }
 
+const ALLOWED_RECEIPT_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+  "application/pdf",
+]);
+
+function resolveAllowedReceiptMime(file: File): string | null {
+  const cleanMime = (file.type || "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (cleanMime && cleanMime !== "application/octet-stream") {
+    return ALLOWED_RECEIPT_MIMES.has(cleanMime) ? cleanMime : null;
+  }
+  const ext = file.name.split(".").pop()?.trim().toLowerCase() ?? "";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "png") return "image/png";
+  if (ext === "webp") return "image/webp";
+  if (ext === "avif") return "image/avif";
+  if (ext === "pdf") return "application/pdf";
+  return null;
+}
+
 export async function uploadFinancialReceiptAction(
   formData: FormData
 ): Promise<BillingMutationResult> {
@@ -138,12 +160,21 @@ export async function uploadFinancialReceiptAction(
     return { ok: false, error: "El comprobante no puede superar los 10 MB." };
   }
 
+  const resolvedMime = resolveAllowedReceiptMime(file);
+  if (!resolvedMime) {
+    return {
+      ok: false,
+      error: "Formato de comprobante no admitido. Sube PDF, JPG, PNG, WEBP o AVIF.",
+    };
+  }
+
   try {
     await uploadFinancialReceiptRecord({
       organizationId: ctx.organization.id,
       actorUserId: ctx.user.id,
       entryId,
       file,
+      contentType: resolvedMime,
     });
 
     revalidatePath("/billing");

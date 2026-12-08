@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
+import { MAX_MONEY_AMOUNT, parseLocalizedMoneyInput } from "@/shared/lib/money";
 
 export const WORK_ORDER_CATEGORIES = [
   "plumbing",
@@ -44,14 +46,20 @@ const optionalMoney = z
   .optional()
   .transform((val) => {
     if (val === undefined || val === null) return undefined;
-    if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
+    if (typeof val === "number") {
+      return Number.isFinite(val) && val >= 0 && val <= MAX_MONEY_AMOUNT
+        ? val
+        : Number.NaN;
+    }
     const trimmed = val.trim();
     if (!trimmed) return undefined;
-    const parsed = Number(trimmed.replace(",", "."));
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
+    const parsed = parseLocalizedMoneyInput(trimmed);
+    return parsed === null ? Number.NaN : parsed;
   })
   .refine(
-    (val) => val === undefined || (!Number.isNaN(val) && val >= 0),
+    (val) =>
+      val === undefined ||
+      (!Number.isNaN(val) && val >= 0 && val <= MAX_MONEY_AMOUNT),
     "Monto inválido."
   );
 
@@ -68,7 +76,19 @@ export const createWorkOrderSchema = z.object({
   description: z.string().trim().max(800).optional().or(z.literal("")),
   category: z.enum(WORK_ORDER_CATEGORIES).default("general"),
   priority: z.enum(WORK_ORDER_PRIORITIES).default("medium"),
-  scheduledFor: z.string().trim().optional().or(z.literal("")),
+  scheduledFor: z
+    .string()
+    .trim()
+    .refine((val) => {
+      if (!val) return true;
+      const localMatch = val.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+      if (localMatch) {
+        return isValidIsoCalendarDate(localMatch[1]);
+      }
+      return !Number.isNaN(new Date(val).getTime());
+    }, "Fecha programada inválida.")
+    .optional()
+    .or(z.literal("")),
   estimatedCost: optionalMoney,
   currency: z.enum(["USD", "ARS"]).default("ARS"),
   chargedTo: z.enum(WORK_ORDER_CHARGED_TO).default("owner"),

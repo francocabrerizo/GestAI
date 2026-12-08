@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { recordAuditLog } from "@/shared/audit";
 import { PERMISSIONS } from "@/shared/auth/permissions";
 import { createAdminSupabaseClient } from "@/shared/db/supabase-admin";
+import { escapeSqlLikePattern } from "@/shared/db/tenant-guards";
 import {
   normalizeCurrency,
   normalizeRegion,
@@ -222,7 +223,7 @@ async function resolveActorAndOrg(params: {
     const { data: userRow } = await admin
       .from("users")
       .select("id, email, full_name, phone")
-      .ilike("email", cleanEmail)
+      .ilike("email", escapeSqlLikePattern(cleanEmail))
       .maybeSingle();
 
     if (userRow) {
@@ -426,7 +427,14 @@ export async function POST(request: NextRequest) {
 
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json(
+        { ok: false, error: "Cuerpo JSON inválido." },
+        { status: 400 }
+      );
+    }
+    body = parsed as Record<string, unknown>;
   } catch {
     return NextResponse.json(
       { ok: false, error: "Cuerpo JSON inválido." },
@@ -725,11 +733,12 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         );
       }
+      console.error("[n8n/properties] webhook_events insert error:", eventInsertError);
       return NextResponse.json(
         {
           ok: false,
           mode: "publish",
-          error: `No se pudo registrar el evento de idempotencia: ${eventInsertError.message}`,
+          error: "No se pudo registrar el evento de idempotencia.",
         },
         { status: 500 }
       );
@@ -840,10 +849,14 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (insertError || !createdProperty) {
-      const errMsg = `No se pudo crear la propiedad: ${insertError?.message ?? "sin datos"}`;
-      await markEventFailed(errMsg);
+      console.error("[n8n/properties] property insert error:", insertError);
+      await markEventFailed(insertError?.message ?? "insert sin datos");
       return NextResponse.json(
-        { ok: false, mode: "publish", error: errMsg },
+        {
+          ok: false,
+          mode: "publish",
+          error: "No se pudo crear la propiedad en base de datos.",
+        },
         { status: 500 }
       );
     }
@@ -891,7 +904,7 @@ export async function POST(request: NextRequest) {
           });
 
         if (mediaInsertError) {
-          await deleteAsset(uploaded.storagePath).catch(() => {});
+          await deleteAsset(uploaded.storagePath, { organizationId }).catch(() => {});
           mediaWarnings.push(
             `Archivo #${i + 1}: no se pudo registrar en base de datos.`
           );
@@ -997,13 +1010,18 @@ export async function POST(request: NextRequest) {
       { status: 201 }
     );
   } catch (unexpectedErr) {
+    console.error("[n8n/properties] unexpected error:", unexpectedErr);
     const msg =
       unexpectedErr instanceof Error
         ? unexpectedErr.message
         : "Error inesperado al publicar propiedad desde n8n.";
     await markEventFailed(msg);
     return NextResponse.json(
-      { ok: false, mode: "publish", error: msg },
+      {
+        ok: false,
+        mode: "publish",
+        error: "Error inesperado al publicar la propiedad.",
+      },
       { status: 500 }
     );
   }

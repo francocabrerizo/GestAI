@@ -8,6 +8,7 @@ import type {
   PropertyOperationType,
   TaskPriority,
 } from "@/shared/db/types";
+import { isValidIsoCalendarDate } from "@/shared/db/tenant-guards";
 import {
   DEFAULT_TIMEZONE,
   formatDateTimeInTimezone,
@@ -16,6 +17,24 @@ import {
   localDateTimeToUtcIso,
   shiftIsoDateDays,
 } from "@/shared/lib/dates";
+import { MAX_MONEY_AMOUNT } from "@/shared/lib/money";
+
+const VALID_CALENDAR_EVENT_TYPES = new Set<CalendarEventType>([
+  "showing",
+  "deadline",
+  "meeting",
+  "maintenance",
+  "other",
+]);
+
+const VALID_CONTACT_ROLES = new Set<ContactRole>([
+  "lead",
+  "tenant",
+  "owner",
+  "buyer",
+  "provider",
+  "other",
+]);
 
 export interface ConflictSummary {
   id: string;
@@ -393,6 +412,16 @@ export function extractProposalPayload(
     const endAt = typeof raw.end_at === "string" ? raw.end_at : null;
     if (!startAt || !endAt) return null;
 
+    const startDt = new Date(startAt);
+    const endDt = new Date(endAt);
+    if (
+      Number.isNaN(startDt.getTime()) ||
+      Number.isNaN(endDt.getTime()) ||
+      endDt.getTime() <= startDt.getTime()
+    ) {
+      return null;
+    }
+
     const rawConflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
     const conflicts: ConflictSummary[] = rawConflicts
       .filter(
@@ -406,15 +435,19 @@ export function extractProposalPayload(
         end_at: String(item.end_at ?? ""),
       }));
 
+    const eventType: CalendarEventType =
+      typeof raw.event_type === "string" &&
+      VALID_CALENDAR_EVENT_TYPES.has(raw.event_type as CalendarEventType)
+        ? (raw.event_type as CalendarEventType)
+        : "showing";
+
     return {
       kind: "create_calendar_event",
       title: typeof raw.title === "string" ? raw.title : proposal.title,
       description: typeof raw.description === "string" ? raw.description : "",
-      event_type: (typeof raw.event_type === "string"
-        ? raw.event_type
-        : "showing") as CalendarEventType,
-      start_at: startAt,
-      end_at: endAt,
+      event_type: eventType,
+      start_at: startDt.toISOString(),
+      end_at: endDt.toISOString(),
       reminder_24h_enabled:
         typeof raw.reminder_24h_enabled === "boolean"
           ? raw.reminder_24h_enabled
@@ -433,13 +466,15 @@ export function extractProposalPayload(
   }
 
   if (proposal.action_type === "add_daily_schedule_item") {
+    const rawDate =
+      typeof raw.scheduled_date === "string" &&
+      isValidIsoCalendarDate(raw.scheduled_date)
+        ? raw.scheduled_date
+        : getOrgTodayIsoDate(timezone);
     return {
       kind: "add_daily_schedule_item",
       title: typeof raw.title === "string" ? raw.title : proposal.title,
-      scheduled_date:
-        typeof raw.scheduled_date === "string"
-          ? raw.scheduled_date
-          : getOrgTodayIsoDate(timezone),
+      scheduled_date: rawDate,
       scheduled_time:
         typeof raw.scheduled_time === "string" ? raw.scheduled_time : null,
       source: "ai",
@@ -473,12 +508,19 @@ export function extractProposalPayload(
   }
 
   if (proposal.action_type === "create_property") {
+    const safePrice =
+      typeof raw.price === "number" &&
+      Number.isFinite(raw.price) &&
+      raw.price >= 0 &&
+      raw.price <= MAX_MONEY_AMOUNT
+        ? raw.price
+        : null;
     return {
       kind: "create_property",
       title: typeof raw.title === "string" ? raw.title : proposal.title,
       operation_type: raw.operation_type === "rent" ? "rent" : "sale",
       status: "available",
-      price: typeof raw.price === "number" ? raw.price : null,
+      price: safePrice,
       currency: raw.currency === "ARS" ? "ARS" : "USD",
       neighborhood:
         typeof raw.neighborhood === "string" ? raw.neighborhood : null,
@@ -494,7 +536,10 @@ export function extractProposalPayload(
 
   if (proposal.action_type === "create_contact") {
     const rawRoles = Array.isArray(raw.contact_roles)
-      ? raw.contact_roles.filter((r): r is ContactRole => typeof r === "string")
+      ? raw.contact_roles.filter(
+          (r): r is ContactRole =>
+            typeof r === "string" && VALID_CONTACT_ROLES.has(r as ContactRole)
+        )
       : (["lead"] as ContactRole[]);
     return {
       kind: "create_contact",

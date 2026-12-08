@@ -105,14 +105,22 @@ const resolveAuthContext = cache(async (): Promise<AuthContext | null> => {
       .from("roles")
       .select("id, name, description, is_system_owner")
       .eq("id", membership.role_id)
+      .eq("organization_id", membership.organization_id)
       .maybeSingle(),
     supabase
       .from("role_permissions")
       .select("permission_key")
-      .eq("role_id", membership.role_id),
+      .eq("role_id", membership.role_id)
+      .eq("organization_id", membership.organization_id),
   ]);
 
-  if (orgRes.error || !orgRes.data || roleRes.error || !roleRes.data) {
+  if (
+    orgRes.error ||
+    !orgRes.data ||
+    roleRes.error ||
+    !roleRes.data ||
+    rolePermissionsRes.error
+  ) {
     return null;
   }
 
